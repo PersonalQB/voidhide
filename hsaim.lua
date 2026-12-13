@@ -1,7 +1,7 @@
 -- hsaim.lua
 -- hoodside aim assist :: executor localscript
 -- hold RMB to aim at the nearest visible player inside the fov ring
--- END unloads
+-- RSHIFT menu, END unload
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -29,6 +29,7 @@ local CONFIG = {
 	ShowFOV = true,
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
+	MenuKey = Enum.KeyCode.RightShift,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -203,6 +204,348 @@ local function render(dt)
 end
 
 ---------------------------------------------------------------------------
+-- menu
+---------------------------------------------------------------------------
+local BG = Color3.fromRGB(20, 20, 24)
+local ROWBG = Color3.fromRGB(30, 30, 36)
+local TEXT = Color3.fromRGB(225, 225, 225)
+local DIM = Color3.fromRGB(150, 150, 158)
+local ACCENT = Color3.fromRGB(70, 255, 130)
+local OFF = Color3.fromRGB(52, 52, 60)
+
+local menuSG
+local menuMain
+local menuConns = {}
+
+local function make(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	if parent then
+		obj.Parent = parent
+	end
+	return obj
+end
+
+local function buildMenu()
+	local dest
+	local ok, hui = pcall(function()
+		return gethui()
+	end)
+	if ok and hui then
+		dest = hui
+	else
+		dest = game:GetService("CoreGui")
+	end
+
+	local sg
+	local ok2 = pcall(function()
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_menu"
+		sg.ResetOnSpawn = false
+		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		sg.IgnoreGuiInset = false
+		sg.Parent = dest
+	end)
+	if not ok2 or not sg then
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_menu"
+		sg.ResetOnSpawn = false
+		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+	menuSG = sg
+
+	local main = make("Frame", {
+		Name = "Main",
+		Size = UDim2.new(0, 264, 0, 408),
+		Position = UDim2.new(0, 20, 0, 60),
+		BackgroundColor3 = BG,
+		BorderSizePixel = 0,
+		Active = true,
+	}, sg)
+	menuMain = main
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, main)
+	make("UIStroke", { Color = Color3.fromRGB(45, 45, 52), Thickness = 1 }, main)
+
+	local title = make("Frame", {
+		Name = "Title",
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(28, 28, 33),
+		BorderSizePixel = 0,
+		Active = true,
+	}, main)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, title)
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0, 10),
+		Position = UDim2.new(0, 0, 1, -10),
+		BackgroundColor3 = Color3.fromRGB(28, 28, 33),
+		BorderSizePixel = 0,
+	}, title)
+
+	local titleLabel = make("TextLabel", {
+		Name = "Label",
+		Size = UDim2.new(1, -40, 1, 0),
+		Position = UDim2.new(0, 10, 0, 0),
+		BackgroundTransparency = 1,
+		Text = "hsaim   [RSHIFT]   [END]",
+		TextColor3 = ACCENT,
+		TextSize = 13,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, title)
+
+	local close = make("TextButton", {
+		Name = "Close",
+		Size = UDim2.new(0, 20, 0, 20),
+		Position = UDim2.new(1, -25, 0, 5),
+		BackgroundColor3 = ROWBG,
+		BorderSizePixel = 0,
+		Text = "x",
+		TextColor3 = DIM,
+		TextSize = 13,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, title)
+	make("UICorner", { CornerRadius = UDim.new(0, 5) }, close)
+	close.MouseButton1Click:Connect(function()
+		sg.Enabled = false
+	end)
+
+	local content = make("ScrollingFrame", {
+		Name = "Content",
+		Size = UDim2.new(1, -20, 1, -40),
+		Position = UDim2.new(0, 10, 0, 34),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = OFF,
+	}, main)
+	make("UIListLayout", {
+		Padding = UDim.new(0, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, content)
+
+	-- drag
+	local function beginDrag(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local start = UserInputService:GetMouseLocation()
+		local startPos = main.Position
+		local conn
+		local stop
+		conn = UserInputService.InputChanged:Connect(function(changed)
+			if not main.Parent then
+				conn:Disconnect()
+				return
+			end
+			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+				return
+			end
+			local delta = UserInputService:GetMouseLocation() - start
+			local vp = Workspace.CurrentCamera.ViewportSize
+			local x = math.clamp(startPos.X.Offset + delta.X, -main.AbsoluteSize.X + 60, vp.X - 60)
+			local y = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 30)
+			main.Position = UDim2.new(0, x, 0, y)
+		end)
+		stop = UserInputService.InputEnded:Connect(function(changed)
+			if changed.UserInputType == Enum.UserInputType.MouseButton1 then
+				conn:Disconnect()
+				stop:Disconnect()
+			end
+		end)
+	end
+
+	title.InputBegan:Connect(beginDrag)
+	titleLabel.InputBegan:Connect(beginDrag)
+
+	-- rows
+	local function addAimMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Aim Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.AimMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
+			btn.Text = CONFIG.AimMode
+			if CONFIG.AimMode == "Hold" then
+				toggled = false
+				aiming = false
+			end
+		end)
+	end
+
+	local function addToggle(name, key)
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -70, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 48, 0, 22),
+			Position = UDim2.new(1, -52, 0.5, -11),
+			BackgroundColor3 = OFF,
+			BorderSizePixel = 0,
+			Text = "OFF",
+			TextColor3 = DIM,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+
+		local function paint()
+			local on = CONFIG[key]
+			btn.BackgroundColor3 = on and ACCENT or OFF
+			btn.Text = on and "ON" or "OFF"
+			btn.TextColor3 = on and Color3.fromRGB(10, 10, 12) or DIM
+		end
+
+		btn.MouseButton1Click:Connect(function()
+			CONFIG[key] = not CONFIG[key]
+			paint()
+		end)
+		paint()
+	end
+
+	local function addSlider(name, min, max, step, key, fmt)
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 46), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Position = UDim2.new(0, 4, 0, 0),
+			Size = UDim2.new(1, -70, 0, 22),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local value = make("TextLabel", {
+			Position = UDim2.new(1, -66, 0, 0),
+			Size = UDim2.new(0, 62, 0, 22),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		}, row)
+
+		local track = make("Frame", {
+			Position = UDim2.new(0, 4, 0, 30),
+			Size = UDim2.new(1, -8, 0, 3),
+			BackgroundColor3 = OFF,
+			BorderSizePixel = 0,
+		}, row)
+		local fill = make("Frame", {
+			Size = UDim2.new(0, 0, 1, 0),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+		}, track)
+		local hit = make("Frame", {
+			Position = UDim2.new(0, 0, 0, -6),
+			Size = UDim2.new(1, 0, 0, 15),
+			BackgroundTransparency = 1,
+		}, row)
+
+		local function apply(v)
+			CONFIG[key] = v
+			value.Text = fmt(v)
+			local a = (v - min) / (max - min)
+			fill.Size = UDim2.new(a, 0, 1, 0)
+		end
+
+		local function fromX(x)
+			local ap = track.AbsolutePosition
+			local asz = track.AbsoluteSize
+			local a = math.clamp((x - ap.X) / math.max(asz.X, 1), 0, 1)
+			local raw = min + a * (max - min)
+			local snapped = math.floor(raw / step + 0.5) * step
+			apply(math.clamp(snapped, min, max))
+		end
+
+		local dragging = false
+		hit.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				dragging = true
+				fromX(UserInputService:GetMouseLocation().X)
+			end
+		end)
+		table.insert(menuConns, UserInputService.InputChanged:Connect(function(input)
+			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+				fromX(UserInputService:GetMouseLocation().X)
+			end
+		end))
+		table.insert(menuConns, UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				dragging = false
+			end
+		end))
+
+		apply(CONFIG[key])
+	end
+
+	addAimMode()
+	addToggle("Wall Check", "WallCheck")
+	addToggle("Team Check", "TeamCheck")
+	addToggle("Sticky Lock", "Sticky")
+	addToggle("FOV Ring", "ShowFOV")
+	addToggle("HUD", "ShowHUD")
+	addSlider("FOV", 20, 400, 5, "FOV", function(v)
+		return string.format("%d px", v)
+	end)
+	addSlider("Smoothness", 1, 30, 1, "Smoothness", function(v)
+		return string.format("%d", v)
+	end)
+	addSlider("Prediction", 0, 0.4, 0.01, "Prediction", function(v)
+		return string.format("%.2f s", v)
+	end)
+end
+
+local okMenu = pcall(buildMenu)
+if not okMenu then
+	warn("[hsaim] menu failed to build")
+end
+
+local function overMenu()
+	if not menuSG or not menuSG.Enabled or not menuMain then
+		return false
+	end
+	local m = UserInputService:GetMouseLocation()
+	local ap = menuMain.AbsolutePosition
+	local asz = menuMain.AbsoluteSize
+	return m.X >= ap.X and m.X <= ap.X + asz.X and m.Y >= ap.Y and m.Y <= ap.Y + asz.Y
+end
+
+---------------------------------------------------------------------------
 -- input
 ---------------------------------------------------------------------------
 local function isAimInput(input)
@@ -225,19 +568,26 @@ local boundOK = false
 local renderConn
 
 inputBeganConn = UserInputService.InputBegan:Connect(function(input, processed)
-	if isAimInput(input) then
-		if CONFIG.AimMode == "Toggle" then
-			if not processed then
-				toggled = not toggled
-				aiming = toggled
-			end
-		elseif not processed then
-			aiming = true
+	if input.KeyCode == CONFIG.MenuKey and not processed then
+		if menuSG then
+			menuSG.Enabled = not menuSG.Enabled
 		end
 		return
 	end
 	if input.KeyCode == CONFIG.UnloadKey and not processed then
 		unload()
+		return
+	end
+	if isAimInput(input) then
+		if processed or overMenu() then
+			return
+		end
+		if CONFIG.AimMode == "Toggle" then
+			toggled = not toggled
+			aiming = toggled
+		else
+			aiming = true
+		end
 	end
 end)
 
@@ -282,6 +632,10 @@ unload = function()
 	if focusConn then
 		focusConn:Disconnect()
 	end
+	for _, conn in ipairs(menuConns) do
+		conn:Disconnect()
+	end
+	menuConns = {}
 	if fovCircle then
 		fovCircle:Remove()
 		fovCircle = nil
@@ -289,6 +643,11 @@ unload = function()
 	if hud then
 		hud:Remove()
 		hud = nil
+	end
+	if menuSG then
+		menuSG:Destroy()
+		menuSG = nil
+		menuMain = nil
 	end
 
 	print("[hsaim] unloaded")
@@ -305,4 +664,4 @@ if not boundOK then
 	renderConn = RunService.RenderStepped:Connect(render)
 end
 
-print("[hsaim] loaded - hold RMB to aim, END to unload")
+print("[hsaim] loaded - RMB aim, RSHIFT menu, END unload")
