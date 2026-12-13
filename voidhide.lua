@@ -2195,6 +2195,18 @@ local camYaw, camPitch = 0, 0      -- owned rotation while parked
 local camLastRot       = nil       -- last owned rotation, for release
 local camSensLive      = nil       -- measured from the game, rad/px
 local camLastLiveRot   = nil
+local camDx, camDy     = 0, 0      -- raw mouse movement, accumulated
+local camDbgAt         = 0
+
+-- device-level mouse movement, not the polled delta. a game that
+-- warps the cursor (lock center, spectate, tool) shows up in
+-- GetMouseDelta as movement; InputChanged only sees the hand.
+UIS.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement then
+		camDx = camDx + input.Delta.X
+		camDy = camDy + input.Delta.Y
+	end
+end)
 
 local function camAngle(a, b)
 	return math.acos(math.clamp(a.LookVector:Dot(b.LookVector), -1, 1))
@@ -2222,21 +2234,19 @@ end
 
 -- learn the game's radians-per-pixel while unparked, so the parked
 -- view turns at the same speed the game would have turned it
-local function camCalibrate()
-	if not camera then return end
+local function camCalibrate(mdx, mdy)
 	local now = camera.CFrame.Rotation
-	if camLastLiveRot then
-		local m = UIS:GetMouseDelta().Magnitude
-		if m >= 1 and m <= 120 and camInputActive() then
-			local jump = camAngle(now, camLastLiveRot)
-			if jump > math.rad(0.05) and jump < math.rad(15) then
-				local k = jump / m
-				if k > 0.0003 and k < 0.03 then
-					if camSensLive then
-						camSensLive = camSensLive * 0.85 + k * 0.15
-					else
-						camSensLive = k
-					end
+	local m = math.sqrt(mdx * mdx + mdy * mdy)
+
+	if camLastLiveRot and m >= 1 and m <= 120 and camInputActive() then
+		local jump = camAngle(now, camLastLiveRot)
+		if jump > math.rad(0.05) and jump < math.rad(15) then
+			local k = jump / m
+			if k > 0.0003 and k < 0.03 then
+				if camSensLive then
+					camSensLive = camSensLive * 0.85 + k * 0.15
+				else
+					camSensLive = k
 				end
 			end
 		end
@@ -2254,6 +2264,9 @@ setCamLock = function(on)
 		camPrevType    = camera.CameraType
 		camPrevSubject = camera.CameraSubject
 		camera.CameraType = Enum.CameraType.Scriptable
+		logDebug(string.format("CAM park pitch=%.0f yaw=%.0f mode=%s mb=%s",
+			math.deg(camPitch), math.deg(camYaw),
+			tostring(player.CameraMode), tostring(UIS.MouseBehavior)))
 	else
 		local keepRot = camLastRot or camera.CFrame.Rotation
 		camFrozenPos = nil
@@ -2306,8 +2319,13 @@ RunService:BindToRenderStep("VoidHideCamPark",
 	Enum.RenderPriority.Camera.Value + 1, function()
 		if not camera then return end
 
+		-- always drain the accumulator, even when the gate is closed:
+		-- stale movement must never fire later as a jump
+		local mdx, mdy = camDx, camDy
+		camDx, camDy = 0, 0
+
 		if not camFrozenPos then
-			camCalibrate()
+			camCalibrate(mdx, mdy)
 			return
 		end
 
@@ -2316,16 +2334,28 @@ RunService:BindToRenderStep("VoidHideCamPark",
 		end
 
 		-- raw mouse only. pitch clamped, no roll, no game influence.
-		local m = UIS:GetMouseDelta()
+		-- a single frame of input is capped so nothing can peg the view.
 		if camInputActive() then
 			local k = camSens()
-			camYaw   = camYaw   - m.X * k
-			camPitch = math.clamp(camPitch - m.Y * k,
+			local dx = math.clamp(mdx * k, -math.rad(18), math.rad(18))
+			local dy = math.clamp(mdy * k, -math.rad(18), math.rad(18))
+			camYaw   = camYaw   - dx
+			camPitch = math.clamp(camPitch - dy,
 				-CAM_PITCH_MAX, CAM_PITCH_MAX)
 		end
 
 		camLastRot = CFrame.fromOrientation(camPitch, camYaw, 0)
 		camera.CFrame = CFrame.new(camFrozenPos) * camLastRot
+
+		-- live numbers in the log panel, only while Silent Debug is on
+		if state.SilentDebug and os.clock() - camDbgAt > 1.5 then
+			camDbgAt = os.clock()
+			logDebug(string.format(
+				"CAM p=%.0f y=%.0f k=%.4f in=%s mb=%s warm=%s",
+				math.deg(camPitch), math.deg(camYaw), camSens(),
+				tostring(camInputActive()), tostring(UIS.MouseBehavior),
+				tostring(camSensLive ~= nil)))
+		end
 	end)
 
 -- park only if the auto switch is on and the feature is jittering
