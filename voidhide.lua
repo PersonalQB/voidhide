@@ -2166,9 +2166,31 @@ setCamLock = function(on)
 	else
 		camFrozenPos = nil
 		pcall(function()
-			camera.CameraType = camPrevType or Enum.CameraType.Custom
-			if camPrevSubject then
+			-- a parked camera can capture Scriptable as its "previous"
+			-- type, which would restore the lock forever. never do that.
+			local t = camPrevType
+			if t == nil or t == Enum.CameraType.Scriptable then
+				t = Enum.CameraType.Custom
+			end
+
+			local char = player.Character
+			local hum  = char and char:FindFirstChildOfClass("Humanoid")
+			local rt   = char and char:FindFirstChild("HumanoidRootPart")
+
+			if hum then
+				camera.CameraSubject = hum
+			elseif camPrevSubject then
 				camera.CameraSubject = camPrevSubject
+			end
+
+			camera.CameraType = t
+
+			-- nudge the default camera module so it wakes up and takes
+			-- over on this frame instead of waiting for a subject change
+			if rt then
+				camera.CFrame = CFrame.lookAt(
+					rt.Position + Vector3.new(0, 8, 14),
+					rt.Position)
 			end
 		end)
 	end
@@ -2187,6 +2209,26 @@ RunService:BindToRenderStep("VoidHideCamPark",
 if state.CamLock then
 	pcall(setCamLock, true)
 end
+
+-- last-resort unstick: if the camera ends up Scriptable while the
+-- feature is off (respawning under a parked camera, a game script
+-- that latched the type, a failed restore), hand it back
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if not state.CamLock and camera
+			and camera.CameraType == Enum.CameraType.Scriptable then
+			pcall(function()
+				camera.CameraType = Enum.CameraType.Custom
+				local char = player.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum then
+					camera.CameraSubject = hum
+				end
+			end)
+		end
+	end
+end)
 
 local PART_NAMES = {
 	Head  = { "Head" },
