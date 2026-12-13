@@ -1,5 +1,5 @@
 -- hsaim.lua
--- hoodside aim assist :: executor localscript
+-- hoodside aim assist + esp :: executor localscript
 -- hold RMB to aim at the nearest visible player inside the fov ring
 -- RSHIFT menu, END unload
 
@@ -26,6 +26,7 @@ local CONFIG = {
 	WallCheck = true,
 	AimPart = "Head", -- falls back to HumanoidRootPart
 	Sticky = true, -- keep the locked target until it leaves the ring
+	ESP = true, -- chams + name/health tags
 	ShowFOV = true,
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
@@ -35,46 +36,26 @@ local CONFIG = {
 local LocalPlayer = Players.LocalPlayer
 
 ---------------------------------------------------------------------------
--- drawing objects
+-- draw layer: gui only, works without the Drawing library
 ---------------------------------------------------------------------------
-local fovCircle
-local hud
-local fallbackGui
-local fovCircleGui
-local fovStroke
+local drawGui
+local ring
+local ringStroke
 local hudGui
 
-if Drawing then
-	fovCircle = Drawing.new("Circle")
-	fovCircle.NumSides = 64
-	fovCircle.Thickness = 1.5
-	fovCircle.Transparency = 0.55
-	fovCircle.Filled = false
-	fovCircle.Color = Color3.fromRGB(255, 255, 255)
-	fovCircle.Visible = CONFIG.ShowFOV
-
-	hud = Drawing.new("Text")
-	hud.Size = 13
-	hud.Outline = true
-	hud.Center = false
-	hud.Color = Color3.fromRGB(200, 200, 200)
-	hud.Visible = CONFIG.ShowHUD
-	hud.Text = "hsaim :: loaded"
-end
-
--- executors without the Drawing library: gui ring + hud instead
-if not fovCircle then
+do
 	local ok, hui = pcall(function()
 		return gethui()
 	end)
 	local dest = (ok and hui) or game:GetService("CoreGui")
+
 	local sg
 	local built = pcall(function()
 		sg = Instance.new("ScreenGui")
 		sg.Name = "hsaim_draw"
 		sg.ResetOnSpawn = false
 		sg.IgnoreGuiInset = true
-		sg.DisplayOrder = 50
+		sg.DisplayOrder = 100
 		sg.Parent = dest
 	end)
 	if not built or not sg then
@@ -82,42 +63,45 @@ if not fovCircle then
 		sg.Name = "hsaim_draw"
 		sg.ResetOnSpawn = false
 		sg.IgnoreGuiInset = true
-		sg.DisplayOrder = 50
+		sg.DisplayOrder = 100
 		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
 	end
-	fallbackGui = sg
+	drawGui = sg
 
-	fovCircleGui = Instance.new("Frame")
-	fovCircleGui.Name = "Fov"
-	fovCircleGui.AnchorPoint = Vector2.new(0.5, 0.5)
-	fovCircleGui.BackgroundTransparency = 1
-	fovCircleGui.BorderSizePixel = 0
-	fovCircleGui.Visible = CONFIG.ShowFOV
-	fovStroke = Instance.new("UIStroke")
-	fovStroke.Color = Color3.fromRGB(255, 255, 255)
-	fovStroke.Thickness = 1.5
-	fovStroke.Transparency = 0.45
-	fovStroke.Parent = fovCircleGui
+	ring = Instance.new("Frame")
+	ring.Name = "Fov"
+	ring.AnchorPoint = Vector2.new(0.5, 0.5)
+	ring.BackgroundTransparency = 1
+	ring.BorderSizePixel = 0
+	ring.Visible = CONFIG.ShowFOV
+	ringStroke = Instance.new("UIStroke")
+	ringStroke.Color = Color3.fromRGB(255, 255, 255)
+	ringStroke.Thickness = 2
+	ringStroke.Transparency = 0.25
+	ringStroke.Parent = ring
 	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = fovCircleGui
-	fovCircleGui.Parent = sg
+	corner.Parent = ring
+	ring.Parent = sg
 
 	hudGui = Instance.new("TextLabel")
 	hudGui.Name = "Hud"
+	hudGui.AnchorPoint = Vector2.new(0, 1)
+	hudGui.Position = UDim2.new(0, 12, 1, -8)
+	hudGui.Size = UDim2.fromOffset(340, 18)
 	hudGui.BackgroundTransparency = 1
 	hudGui.Font = Enum.Font.Code
 	hudGui.TextSize = 13
 	hudGui.TextXAlignment = Enum.TextXAlignment.Left
 	hudGui.TextColor3 = Color3.fromRGB(200, 200, 200)
+	hudGui.TextStrokeTransparency = 0.4
+	hudGui.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	hudGui.Text = "hsaim :: loaded"
-	hudGui.Size = UDim2.new(0, 300, 0, 18)
-	hudGui.Position = UDim2.new(0, 12, 1, -24)
 	hudGui.Parent = sg
 end
 
 ---------------------------------------------------------------------------
--- helpers
+-- aim helpers
 ---------------------------------------------------------------------------
 local filterList = {}
 local rayParams = RaycastParams.new()
@@ -217,8 +201,127 @@ local function getTarget(cam, ref)
 end
 
 ---------------------------------------------------------------------------
+-- esp: chams + name / health tags
+---------------------------------------------------------------------------
+local espEntries = {}
+
+local function clearEsp()
+	for plr, e in pairs(espEntries) do
+		if e.hl then
+			e.hl:Destroy()
+		end
+		if e.bb then
+			e.bb:Destroy()
+		end
+		espEntries[plr] = nil
+	end
+end
+
+local function makeEsp(plr, char, head)
+	local hl = Instance.new("Highlight")
+	hl.Name = "hsaim_cham"
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.FillColor = Color3.fromRGB(255, 70, 70)
+	hl.FillTransparency = 0.78
+	hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+	hl.OutlineTransparency = 0.15
+	hl.Parent = char
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "hsaim_tag"
+	bb.Size = UDim2.fromOffset(170, 36)
+	bb.StudsOffset = Vector3.new(0, 2.4, 0)
+	bb.AlwaysOnTop = true
+	bb.LightInfluence = 0
+	bb.Adornee = head
+	bb.Parent = head
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.Code
+	lbl.TextSize = 15
+	lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+	lbl.TextStrokeTransparency = 0.3
+	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	lbl.Text = plr.Name
+	lbl.Parent = bb
+
+	return { char = char, hl = hl, bb = bb, lbl = lbl }
+end
+
+local function updateEsp()
+	if not CONFIG.ESP then
+		if next(espEntries) then
+			clearEsp()
+		end
+		return
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local e = espEntries[plr]
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+
+		local skip = plr == LocalPlayer or not char or not hum or not head or hum.Health <= 0
+		if not skip and CONFIG.TeamCheck and LocalPlayer.Team and plr.Team == LocalPlayer.Team then
+			skip = true
+		end
+
+		if skip then
+			if e then
+				if e.hl then
+					e.hl:Destroy()
+				end
+				if e.bb then
+					e.bb:Destroy()
+				end
+				espEntries[plr] = nil
+			end
+		else
+			if not e or e.char ~= char then
+				if e then
+					if e.hl then
+						e.hl:Destroy()
+					end
+					if e.bb then
+						e.bb:Destroy()
+					end
+				end
+				e = makeEsp(plr, char, head)
+				espEntries[plr] = e
+			end
+
+			local hp = hum.Health
+			local max = math.max(hum.MaxHealth, 1)
+			local frac = math.clamp(hp / max, 0, 1)
+			local col = Color3.fromRGB(255 * (1 - frac), 255 * frac, 70)
+
+			e.lbl.Text = string.format("%s  %d/%d", plr.Name, math.ceil(hp), math.ceil(max))
+			e.lbl.TextColor3 = col
+			e.hl.FillColor = col
+		end
+	end
+
+	for plr, e in pairs(espEntries) do
+		if not plr.Parent then
+			if e.hl then
+				e.hl:Destroy()
+			end
+			if e.bb then
+				e.bb:Destroy()
+			end
+			espEntries[plr] = nil
+		end
+	end
+end
+
+---------------------------------------------------------------------------
 -- render
 ---------------------------------------------------------------------------
+local espClock = 0
+
 local function render(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then
@@ -234,17 +337,12 @@ local function render(dt)
 		targetPart, targetPos = getTarget(cam, ref)
 	end
 
-	if fovCircle then
-		fovCircle.Position = ref
-		fovCircle.Radius = CONFIG.FOV
-		fovCircle.Visible = CONFIG.ShowFOV
-		fovCircle.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
-	elseif fovCircleGui then
-		fovCircleGui.Position = UDim2.fromOffset(ref.X, ref.Y)
-		fovCircleGui.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
-		fovCircleGui.Visible = CONFIG.ShowFOV
-		if fovStroke then
-			fovStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
+	if ring then
+		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
+		ring.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
+		ring.Visible = CONFIG.ShowFOV
+		if ringStroke then
+			ringStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
 		end
 	end
 
@@ -260,19 +358,16 @@ local function render(dt)
 		end
 	end
 
-	if hud or hudGui then
-		local status = string.format("hsaim :: %s :: %s", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
-		local col = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
-		if hud then
-			hud.Visible = CONFIG.ShowHUD
-			hud.Text = status
-			hud.Color = col
-			hud.Position = Vector2.new(12, cam.ViewportSize.Y - 24)
-		elseif hudGui then
-			hudGui.Visible = CONFIG.ShowHUD
-			hudGui.Text = status
-			hudGui.TextColor3 = col
-		end
+	if hudGui then
+		hudGui.Visible = CONFIG.ShowHUD
+		hudGui.Text = string.format("hsaim :: %s :: %s", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
+		hudGui.TextColor3 = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
+	end
+
+	espClock = espClock + dt
+	if espClock >= 0.15 then
+		espClock = 0
+		updateEsp()
 	end
 end
 
@@ -286,9 +381,16 @@ local DIM = Color3.fromRGB(150, 150, 158)
 local ACCENT = Color3.fromRGB(70, 255, 130)
 local OFF = Color3.fromRGB(52, 52, 60)
 
+local MOUSE_NAMES = {
+	[Enum.UserInputType.MouseButton1] = "LMB",
+	[Enum.UserInputType.MouseButton2] = "RMB",
+	[Enum.UserInputType.MouseButton3] = "MMB",
+}
+
 local menuSG
 local menuMain
 local menuConns = {}
+local bindPending = nil
 
 local function make(class, props, parent)
 	local obj = Instance.new(class)
@@ -299,6 +401,16 @@ local function make(class, props, parent)
 		obj.Parent = parent
 	end
 	return obj
+end
+
+local function prettyKey(b)
+	if not b then
+		return "?"
+	end
+	if b.EnumType == Enum.UserInputType and MOUSE_NAMES[b] then
+		return MOUSE_NAMES[b]
+	end
+	return b.Name
 end
 
 local function buildMenu()
@@ -331,7 +443,7 @@ local function buildMenu()
 
 	local main = make("Frame", {
 		Name = "Main",
-		Size = UDim2.new(0, 264, 0, 408),
+		Size = UDim2.new(0, 264, 0, 450),
 		Position = UDim2.new(0, 20, 0, 60),
 		BackgroundColor3 = BG,
 		BorderSizePixel = 0,
@@ -509,6 +621,44 @@ local function buildMenu()
 		paint()
 	end
 
+	local function addBind(name, key)
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -110, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 94, 0, 22),
+			Position = UDim2.new(1, -98, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = prettyKey(CONFIG[key]),
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+
+		local function paint()
+			btn.Text = prettyKey(CONFIG[key])
+			btn.TextColor3 = TEXT
+		end
+
+		btn.MouseButton1Click:Connect(function()
+			bindPending = { key = key, btn = btn }
+			btn.Text = "press key"
+			btn.TextColor3 = ACCENT
+		end)
+		paint()
+	end
+
 	local function addSlider(name, min, max, step, key, fmt)
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 46), BackgroundTransparency = 1 }, content)
 		make("TextLabel", {
@@ -609,12 +759,49 @@ local function buildMenu()
 		apply(CONFIG[key])
 	end
 
+	table.insert(menuConns, UserInputService.InputBegan:Connect(function(input, processed)
+		if not bindPending or processed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement then
+			return
+		end
+
+		local chosen
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			if input.KeyCode == Enum.KeyCode.Escape then
+				bindPending.btn.Text = prettyKey(CONFIG[bindPending.key])
+				bindPending.btn.TextColor3 = TEXT
+				bindPending = nil
+				return
+			end
+			chosen = input.KeyCode
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.MouseButton3 then
+			chosen = input.UserInputType
+		end
+
+		if chosen then
+			if bindPending.key == "MenuKey" and typeof(chosen) == "EnumItem" and chosen.EnumType == Enum.UserInputType then
+				return
+			end
+			CONFIG[bindPending.key] = chosen
+			bindPending.btn.Text = prettyKey(chosen)
+			bindPending.btn.TextColor3 = TEXT
+			bindPending = nil
+		end
+	end))
+
 	addAimMode()
 	addToggle("Wall Check", "WallCheck")
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
+	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
+	addBind("Aim Key", "AimButton")
+	addBind("Menu Key", "MenuKey")
 	addSlider("FOV", 20, 400, 5, "FOV", function(v)
 		return string.format("%d px", v)
 	end)
@@ -709,6 +896,7 @@ unload = function()
 	aiming = false
 	toggled = false
 	locked = nil
+	bindPending = nil
 
 	if boundOK then
 		pcall(function()
@@ -732,25 +920,20 @@ unload = function()
 		conn:Disconnect()
 	end
 	menuConns = {}
-	if fovCircle then
-		fovCircle:Remove()
-		fovCircle = nil
-	end
-	if hud then
-		hud:Remove()
-		hud = nil
+
+	clearEsp()
+
+	if drawGui then
+		drawGui:Destroy()
+		drawGui = nil
+		ring = nil
+		ringStroke = nil
+		hudGui = nil
 	end
 	if menuSG then
 		menuSG:Destroy()
 		menuSG = nil
 		menuMain = nil
-	end
-	if fallbackGui then
-		fallbackGui:Destroy()
-		fallbackGui = nil
-		fovCircleGui = nil
-		fovStroke = nil
-		hudGui = nil
 	end
 
 	print("[hsaim] unloaded")
@@ -767,4 +950,4 @@ if not boundOK then
 	renderConn = RunService.RenderStepped:Connect(render)
 end
 
-print("[hsaim] loaded - RMB aim, RSHIFT menu, END unload")
+print("[hsaim] v4 loaded - aim, esp, RSHIFT menu, END unload")
