@@ -1,0 +1,2284 @@
+--[[
+	VoidHide -- draggable menu + jitter teleport + rage tab + aim tab
+	LocalScript: StarterPlayerScripts, or executor local context
+	RightShift: toggle menu
+
+	Main tab
+	  Feature ON  : every pin tick throws the character to a fresh
+	                random point inside a disk of radius "Jitter Radius",
+	                at a random height and random orientation, with a
+	                randomized interval. Independent samples, no pattern.
+	  Full Vertical (optional): Y is sampled from the deepest safe
+	                point (just above FallenPartsDestroyHeight) up to
+	                the sky ceiling, so ticks land under the map too.
+	  Velocity Noise (optional): unanchors, zeroes gravity, and feeds
+	                random replicated velocity so remote interpolation
+	                extrapolates in the wrong direction too.
+	  Feature OFF : restores the last grounded position, unanchors,
+	                and returns the humanoid to normal behavior.
+
+	Rage tab
+	  Rage ON     : every frame pins the character to the selected
+	                player so hit validation always sees you in range.
+	                Contact mode sits inside their hitbox, collision
+	                and CanQuery off so your own rays reach them.
+	                Lead Target offsets by their velocity, Face Target
+	                aims your root at them. Auto-switches on death.
+	  Pulse ON    : appear on the target for "Stay For" seconds,
+	                then jitter away for "Appear Every" seconds and
+	                repeat. For cheat-vs-cheat: no permanent trace.
+	  Ground Bob  : place the visible point a few studs under the
+	                floor under the target, or a few studs over it.
+
+	Aim tab
+	  Aimbot ON   : camera lock to the nearest player inside the FOV
+	                cone, or to the hand-picked focus. Smooth slides
+	                the camera in, Prediction leads by velocity.
+	                Anything aimed with the camera or mouse ray follows.
+	  Silent ON   : hooks FireServer/InvokeServer and swaps any target
+	                argument (part, CFrame, Vector3, table) belonging
+	                to another player for the target's part, so the
+	                shot lands without moving your view.
+
+	Position readout sits to the right of the menu.
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+if not player then
+	error("[VoidHide] Players.LocalPlayer is nil -- run this client-side, not on the server")
+end
+
+-- ============================================================
+-- state (sliders write here, teleport loop reads here)
+-- ============================================================
+local state = {
+	Enabled       = true,   -- jitter on/off
+	Distance      = 5e6,    -- jitter disk radius, X/Z
+	Height        = 500,    -- base Y position
+	HeightJitter  = 2000,   -- random +/- Y spread
+	FullVertical  = true,   -- sample Y from underground to sky
+	Depth         = 3000,   -- how far below Y=0 the band reaches
+	PinRate       = 0.03,   -- seconds between jitter ticks
+	Keybind       = Enum.KeyCode.V,   -- toggle key
+	VelocityNoise = false,  -- replicate random velocity too
+	RageOn        = false,  -- rage mode on/off
+	RageRadius    = 6,      -- orbit radius around target
+	RageTarget    = nil,    -- Player
+	RageContact   = true,   -- pin inside the hitbox, no orbit
+	RageSpread    = 0.75,   -- 3-axis micro-jitter while in contact
+	RageVertical  = 2,      -- bob around the floor: slightly under or over
+	RagePulse     = false,  -- appear/disappear duty cycle
+	PulseEvery    = 8,      -- seconds hidden between appearances
+	PulseStay     = 2,      -- seconds spent appearing
+	RageLead      = false,  -- offset by the target's velocity
+	RageLeadTime  = 0.12,   -- seconds of lead
+	RageFace      = true,   -- look at the target (weapon/hit direction)
+	RageAutoSwitch= false,  -- false = stay on the hand-picked target only
+
+	-- Aim tab (universal ragebot: camera aimbot + silent aim on remotes)
+	AimOn         = false,  -- camera lock
+	SilentOn      = false,  -- rewrite remote target args
+	AimTarget     = nil,    -- nil = auto (nearest to crosshair)
+	AimPart       = "Head", -- Head / Torso / Root
+	AimFov        = 90,     -- degrees, camera aimbot cone
+	AimSmooth     = 4,      -- 1 = snap, higher = slower
+	AimPredict    = 0.1,    -- seconds of velocity lead
+	AimWall       = true,   -- skip targets behind geometry
+	AimTeam       = true,   -- skip teammates
+	SilentDebug   = false,  -- print every remote call and its arguments
+}
+
+-- silent aim needs to find parts fast on every remote call
+local AimRange = 1000
+
+-- ============================================================
+-- config persistence
+-- every setting that survives a restart is listed here with its
+-- clamp range. executors expose readfile/writefile/isfile; studio
+-- does not, so each call is guarded and the script just runs on
+-- defaults there. writes are debounced to one per second.
+-- ============================================================
+local CONFIG_FILE = "VoidHide_config.json"
+
+local CONFIG_KEYS = {
+	{ "Enabled",       "boolean" },
+	{ "Distance",      "number", 1e6, 2e7 },
+	{ "Height",        "number", 0, 10000 },
+	{ "HeightJitter",  "number", 0, 10000 },
+	{ "FullVertical",  "boolean" },
+	{ "Depth",         "number", 0, 10000 },
+	{ "PinRate",       "number", 0.01, 1.0 },
+	{ "VelocityNoise", "boolean" },
+	{ "RageRadius",    "number", 0, 20 },
+	{ "RageContact",   "boolean" },
+	{ "RageSpread",    "number", 0, 3 },
+	{ "RageVertical",  "number", 0, 20 },
+	{ "RagePulse",     "boolean" },
+	{ "PulseEvery",    "number", 1, 60 },
+	{ "PulseStay",     "number", 0.1, 30 },
+	{ "RageLead",      "boolean" },
+	{ "RageFace",      "boolean" },
+	{ "AimOn",         "boolean" },
+	{ "SilentOn",      "boolean" },
+	{ "AimPart",       "part" },
+	{ "AimFov",        "number", 1, 180 },
+	{ "AimSmooth",     "number", 1, 20 },
+	{ "AimPredict",    "number", 0, 0.5 },
+	{ "AimWall",       "boolean" },
+	{ "AimTeam",       "boolean" },
+	{ "SilentDebug",   "boolean" },
+}
+
+local AIM_PART_SET = { Head = true, Torso = true, Root = true }
+
+-- forward declared: sliders and toggles mark the file dirty below
+local configDirty = false
+local function markDirty()
+	configDirty = true
+end
+
+local function loadConfig()
+	if type(readfile) ~= "function" then return false end
+	if type(isfile) == "function" then
+		local ok, exists = pcall(isfile, CONFIG_FILE)
+		if not ok or not exists then return false end
+	end
+
+	local okRead, raw = pcall(readfile, CONFIG_FILE)
+	if not okRead or type(raw) ~= "string" or raw == "" then return false end
+
+	local okDec, data = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(raw)
+	end)
+	if not okDec or type(data) ~= "table" then return false end
+
+	for _, spec in ipairs(CONFIG_KEYS) do
+		local name, kind = spec[1], spec[2]
+		local v = data[name]
+		if kind == "number" then
+			if type(v) == "number" and v == v then   -- rejects NaN
+				state[name] = math.clamp(v, spec[3], spec[4])
+			end
+		elseif kind == "boolean" then
+			if type(v) == "boolean" then
+				state[name] = v
+			end
+		elseif kind == "part" then
+			if type(v) == "string" and AIM_PART_SET[v] then
+				state.AimPart = v
+			end
+		end
+	end
+
+	if type(data.Keybind) == "string" then
+		local okCode, code = pcall(function()
+			return Enum.KeyCode[data.Keybind]
+		end)
+		if okCode and code then
+			state.Keybind = code
+		end
+	end
+	return true
+end
+
+local function saveConfig()
+	if type(writefile) ~= "function" then return end
+
+	local data = {}
+	for _, spec in ipairs(CONFIG_KEYS) do
+		data[spec[1]] = state[spec[1]]
+	end
+	data.Keybind = state.Keybind and state.Keybind.Name or "V"
+
+	local ok, raw = pcall(function()
+		return game:GetService("HttpService"):JSONEncode(data)
+	end)
+	if not ok or type(raw) ~= "string" then return end
+	pcall(writefile, CONFIG_FILE, raw)
+end
+
+local configLoaded = loadConfig()
+print(configLoaded and "[VoidHide] config loaded" or "[VoidHide] config: defaults")
+
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if configDirty then
+			configDirty = false
+			pcall(saveConfig)
+		end
+	end
+end)
+
+-- ============================================================
+-- teleport core
+-- ============================================================
+local humanoid = nil
+local root = nil
+local savedCFrame = nil   -- last grounded position
+local baseGravity = nil   -- saved workspace gravity for velocity mode
+local moveCount = 0       -- successful teleport writes this session
+
+local rageCollideSaved = {}   -- part -> original CanCollide
+local rageQuerySaved   = {}   -- part -> original CanQuery
+local rageCollideConn  = nil  -- DescendantAdded hook for late parts
+
+local rageRefresh   = function() end  -- assigned in the rage UI
+local refreshTarget = function() end  -- assigned in the rage UI
+
+math.randomseed(os.clock() * 1e6)
+
+-- a root below FallenPartsDestroyHeight gets deleted by the engine,
+-- which ends the loop and kills you. cache the floor once, in pcall:
+-- the property read has thrown in some executor environments
+local safeFloorY = nil
+local function lowestSafeY()
+	if safeFloorY ~= nil then return safeFloorY end
+	local ok, f = pcall(function()
+		return workspace.FallenPartsDestroyHeight
+	end)
+	if ok and type(f) == "number" and f < 0 then
+		safeFloorY = f + 100
+	else
+		-- conservative: default FallenPartsDestroyHeight is -500
+		safeFloorY = -400
+	end
+	return safeFloorY
+end
+
+local function jitterCFrame()
+	local angle = math.random() * math.pi * 2
+
+	-- mixed jump distribution: no single radius invariant to profile
+	local roll = math.random()
+	local radius
+	if roll < 0.15 then
+		radius = state.Distance * (0.02 + 0.33 * math.random())   -- short hop
+	elseif roll < 0.35 then
+		radius = state.Distance * math.sqrt(math.random())        -- full disk, center allowed
+	else
+		radius = state.Distance * (0.35 + 0.65 * math.random())   -- far annulus
+	end
+
+	-- vertical band. Full Vertical opens it downward: Y is sampled
+	-- from the deepest safe point up to the sky ceiling, so some
+	-- ticks land under the map and break line of sight
+	local low, high
+	if state.FullVertical then
+		low  = math.max(lowestSafeY(), -state.Depth)
+		high = math.max(low, state.Height + state.HeightJitter)
+	else
+		low  = math.max(1, state.Height - state.HeightJitter)
+		high = math.max(low, state.Height + state.HeightJitter)
+	end
+	-- coin flip between the underground half and the sky half,
+	-- then uniform inside the chosen half. a flat uniform draw over
+	-- a tall ceiling would make underground ticks rare; this keeps
+	-- the split even regardless of how the sliders are numbered
+	local y
+	if state.FullVertical and low < 0 and high > 0 then
+		if math.random() < 0.5 then
+			y = low + math.random() * (0 - low)
+		else
+			y = math.random() * high
+		end
+	else
+		y = low + math.random() * (high - low)
+	end
+
+	local pos = CFrame.new(
+		math.cos(angle) * radius,
+		y,
+		math.sin(angle) * radius
+	)
+	-- random orientation: moves the limb/head hitboxes too
+	return pos * CFrame.Angles(
+		math.random() * math.pi * 2,
+		math.random() * math.pi * 2,
+		math.random() * math.pi * 2
+	)
+end
+
+-- one jitter tick. shared by the main loop and the hidden half
+-- of a rage pulse so both paths always behave identically
+local function applyJitter(rt, hum)
+	rt.CFrame = jitterCFrame()
+	moveCount = moveCount + 1
+	if state.VelocityNoise then
+		rt.Anchored = false
+		rt.AssemblyLinearVelocity = Vector3.new(
+			(math.random() * 2 - 1) * 3000,
+			(math.random() * 2 - 1) * 3000,
+			(math.random() * 2 - 1) * 3000
+		)
+		rt.AssemblyAngularVelocity = Vector3.new(
+			(math.random() * 2 - 1) * 20,
+			(math.random() * 2 - 1) * 20,
+			(math.random() * 2 - 1) * 20
+		)
+	else
+		rt.Anchored = true
+	end
+	if hum.Health < hum.MaxHealth then
+		hum.Health = hum.MaxHealth
+	end
+end
+
+local function getTargetRoot()
+	local target = state.RageTarget
+	if not target or not target.Parent then
+		return nil
+	end
+	local char = target.Character
+	if not char then
+		return nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then
+		return nil
+	end
+	local tRoot = char:FindFirstChild("HumanoidRootPart")
+	if not tRoot then
+		return nil
+	end
+	return tRoot
+end
+
+local function pickAliveTarget(exclude)
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player and p ~= exclude and p.Parent then
+			local char = p.Character
+			local hum  = char and char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 and char:FindFirstChild("HumanoidRootPart") then
+				table.insert(list, p)
+			end
+		end
+	end
+	if #list == 0 then return nil end
+	return list[math.random(1, #list)]
+end
+
+-- uniform point inside a ball: cube-root the radius or you
+-- cluster at the center and the "jitter" is fake
+local function randomBall(r)
+	if r <= 0 then return Vector3.zero end
+	local u     = math.random() * 2 - 1
+	local theta = math.random() * math.pi * 2
+	local phi   = math.acos(u)
+	local rr    = r * math.random() ^ (1 / 3)
+	return Vector3.new(
+		rr * math.sin(phi) * math.cos(theta),
+		rr * math.sin(phi) * math.sin(theta),
+		rr * math.cos(phi)
+	)
+end
+
+-- surface under the target. excluded parts are both characters so
+-- the ray does not stop on your own body or theirs
+local function groundY(tRoot)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { tRoot.Parent, root and root.Parent }
+	params.IgnoreWater = true
+	local hit = workspace:Raycast(tRoot.Position, Vector3.new(0, -60, 0), params)
+	if hit then
+		return hit.Position.Y
+	end
+	return tRoot.Position.Y - 3   -- airborne: treat their feet as the floor
+end
+
+local function rageCFrame(tRoot)
+	local center = tRoot.Position
+
+	-- lead the target: put the sampled point where their root will be
+	-- at validation time, not where it was when the packet left.
+	-- clamp it: knockback and freefall move a root at 100+ studs/s,
+	-- and an unclamped lead of 0.12s would throw you 12+ studs off
+	if state.RageLead then
+		local lead = tRoot.AssemblyLinearVelocity * state.RageLeadTime
+		if lead.Magnitude > 4 then
+			lead = lead.Unit * 4
+		end
+		center = center + lead
+	end
+
+	local pos
+	if state.RageContact then
+		-- sit inside the hitbox with a bounded 3-axis shuffle.
+		-- zero spread is a dead-static attach: some hitreg rejects
+		-- rays that start inside the victim, and an exact
+		-- follow-the-root stream is trivially detectable
+		pos = center + Vector3.new(0, 0.8, 0) + randomBall(state.RageSpread)
+	else
+		local angle  = math.random() * math.pi * 2
+		local radius = state.RageRadius * (0.3 + 0.7 * math.random())
+		-- level band: vertical error is the usual reason a shot
+		-- aimed at the right X/Z still fails its distance check
+		pos = center + Vector3.new(
+			math.cos(angle) * radius,
+			(math.random() * 0.4 - 0.2) * radius,
+			math.sin(angle) * radius
+		)
+	end
+
+	-- vertical placement measured from the floor under the target,
+	-- not from their root: the point is to sit a few studs under
+	-- the surface or a few over it, never high in the air. this is
+	-- not Full Vertical, because rage has to stay in hit range
+	if state.RageVertical > 0 then
+		local gy = groundY(tRoot)
+		pos = Vector3.new(
+			pos.X,
+			gy + (math.random() * 2 - 1) * state.RageVertical,
+			pos.Z
+		)
+	end
+
+	-- face the target on the horizontal plane. never call lookAt
+	-- when the direction is vertical: up vector (0,1,0) degenerates
+	if state.RageFace then
+		local flat = Vector3.new(center.X, pos.Y, center.Z)
+		if (flat - pos).Magnitude > 0.05 then
+			return CFrame.lookAt(pos, flat)
+		end
+		-- contact mode has no horizontal delta, so borrow the
+		-- target's own facing rather than leaving identity
+		return CFrame.new(pos, pos + tRoot.CFrame.LookVector)
+	end
+	return CFrame.new(pos)
+end
+
+local function setJitterStates(hum, on)
+	hum:SetStateEnabled(Enum.HumanoidStateType.Dead, on)
+	hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, not on)
+	hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, not on)
+	hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, not on)
+end
+
+-- rage disables collision on every part: sitting inside the target
+-- must not shove them around or push you out of range
+local function setRageCollision(char, on)
+	if rageCollideConn then
+		rageCollideConn:Disconnect()
+		rageCollideConn = nil
+	end
+	if not char then return end
+
+	local function strip(d)
+		if not d:IsA("BasePart") then return end
+		if rageCollideSaved[d] == nil then
+			rageCollideSaved[d] = d.CanCollide
+			rageQuerySaved[d]   = d.CanQuery
+			-- CanQuery false means your own aimbot's rays pass
+			-- through you and reach the target instead of your torso
+			d.CanCollide = false
+			d.CanQuery   = false
+		end
+	end
+
+	if on then
+		for _, d in ipairs(char:GetDescendants()) do
+			strip(d)
+		end
+		rageCollideConn = char.DescendantAdded:Connect(function(d)
+			if state.RageOn then
+				strip(d)
+			end
+		end)
+	else
+		for part, was in pairs(rageCollideSaved) do
+			if part.Parent then
+				part.CanCollide = was
+				local q = rageQuerySaved[part]
+				if q ~= nil then
+					part.CanQuery = q
+				end
+			end
+		end
+		table.clear(rageCollideSaved)
+		table.clear(rageQuerySaved)
+	end
+end
+
+-- velocity noise needs an unanchored part and zero gravity,
+-- otherwise the engine zeroes velocity and nothing replicates
+local function syncVelocityNoise()
+	local active = state.Enabled and state.VelocityNoise and not state.RageOn
+
+	if active and baseGravity == nil then
+		baseGravity = workspace.Gravity
+		workspace.Gravity = 0
+	elseif not active and baseGravity ~= nil then
+		workspace.Gravity = baseGravity
+		baseGravity = nil
+	end
+
+	if root and root.Parent then
+		if active then
+			root.Anchored = false
+		else
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			if state.Enabled and not state.RageOn then
+				root.Anchored = true
+			end
+		end
+	end
+end
+
+local function setRage(on)
+	if on == state.RageOn then return end
+	state.RageOn = on
+
+	setRageCollision(root and root.Parent, on)
+
+	if root and root.Parent and humanoid then
+		if on then
+			root.Anchored = true
+			humanoid.AutoRotate = false
+			setJitterStates(humanoid, true)
+			humanoid.Health = humanoid.MaxHealth
+		elseif not state.Enabled then
+			if savedCFrame then
+				root.CFrame = savedCFrame
+			end
+			root.Anchored = false
+			humanoid.AutoRotate = true
+			setJitterStates(humanoid, false)
+			humanoid.Health = humanoid.MaxHealth
+		end
+	end
+
+	syncVelocityNoise()
+	rageRefresh()
+end
+
+local function voidHide(character)
+	local hum = character:WaitForChild("Humanoid", 10)
+	local rt  = character:WaitForChild("HumanoidRootPart", 10)
+	if not hum or not rt then return end
+
+	humanoid = hum
+	root     = rt
+	savedCFrame = rt.CFrame
+
+	-- new character: old part references are dead
+	table.clear(rageCollideSaved)
+	table.clear(rageQuerySaved)
+
+	if state.Enabled then
+		rt.CFrame   = jitterCFrame()
+		rt.Anchored = not state.VelocityNoise
+		setJitterStates(hum, true)
+	end
+
+	-- respawning mid-rage must reapply anchor, rotation lock, collision
+	if state.RageOn then
+		rt.Anchored = true
+		hum.AutoRotate = false
+		setJitterStates(hum, true)
+		setRageCollision(character, true)
+	end
+
+	syncVelocityNoise()
+
+	hum.HealthChanged:Connect(function()
+		if (state.Enabled or state.RageOn) and hum.Health < hum.MaxHealth then
+			hum.Health = hum.MaxHealth
+		end
+	end)
+
+	-- local refs so an old loop cannot outlive its character
+	task.spawn(function()
+		-- pulse state: 0 means "re-arm on next activation"
+		local pulseVisible = true
+		local pulseNext    = 0
+
+		while rt.Parent do
+			if not state.RageOn then
+				pulseNext = 0   -- next activation starts on a visible window
+			end
+
+			if state.RageOn then
+				local now = os.clock()
+				-- "Appear Every" is the full period, "Stay For" is the
+				-- visible slice of it. hide = period - stay. if stay
+				-- is >= period the window never closes, so stay visible
+				if state.RagePulse and state.PulseEvery > state.PulseStay then
+					if pulseNext == 0 then
+						-- first tick of this activation: appear now
+						pulseVisible = true
+						pulseNext = now + state.PulseStay
+					elseif now >= pulseNext then
+						if pulseVisible then
+							pulseVisible = false
+							pulseNext = now + (state.PulseEvery - state.PulseStay)
+						else
+							pulseVisible = true
+							pulseNext = now + state.PulseStay
+						end
+					end
+				else
+					pulseVisible = true
+					pulseNext = 0
+				end
+
+				if not pulseVisible then
+					-- hidden window: full jitter far from the target,
+					-- so a counter-cheat has no stable trace to read
+					pcall(applyJitter, rt, hum)
+					task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+				else
+					local tRoot = getTargetRoot()
+
+					-- target died, left, or lost their character: roll to
+					-- the next live player instead of dropping rage
+					if not tRoot and state.RageAutoSwitch then
+						local nextTarget = pickAliveTarget(state.RageTarget)
+						if nextTarget then
+							state.RageTarget = nextTarget
+							refreshTarget()
+							tRoot = getTargetRoot()
+						end
+					end
+
+					if tRoot then
+						-- pcall so one bad frame can never kill the loop
+						pcall(function()
+							rt.CFrame   = rageCFrame(tRoot)
+							rt.Anchored = true
+							moveCount = moveCount + 1
+							if hum.Health < hum.MaxHealth then
+								hum.Health = hum.MaxHealth
+							end
+						end)
+						RunService.Heartbeat:Wait()   -- post-physics, every frame
+					elseif state.RageTarget and state.RageTarget.Parent then
+						-- hand-picked target is dead and waiting to respawn:
+						-- hand control back to the Main tab so you keep
+						-- moving instead of sitting exposed on the corpse
+						if state.Enabled then
+							pcall(applyJitter, rt, hum)
+						end
+						task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+					else
+						setRage(false)
+					end
+				end
+			elseif state.Enabled then
+				pcall(applyJitter, rt, hum)
+				task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+			else
+				task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+			end
+		end
+	end)
+end
+
+-- character work is started at the bottom of the file on purpose.
+-- voidHide() waits up to 10s for the Humanoid, and a yield there
+-- would hold the menu hostage while the character streams in.
+
+-- ============================================================
+-- ui palette + helpers
+-- ============================================================
+local COLORS = {
+	bg     = Color3.fromRGB(18, 18, 22),
+	panel  = Color3.fromRGB(28, 28, 34),
+	stroke = Color3.fromRGB(52, 52, 60),
+	text   = Color3.fromRGB(225, 225, 232),
+	dim    = Color3.fromRGB(150, 150, 160),
+	accent = Color3.fromRGB(82, 160, 255),
+}
+
+local function corner(parent, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = parent
+	return c
+end
+
+local function outline(parent)
+	local s = Instance.new("UIStroke")
+	s.Color = COLORS.stroke
+	s.Thickness = 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+-- ============================================================
+-- slider factory
+-- ============================================================
+local activeSlider = nil
+
+local function sliderApply(slider, screenX)
+	local width = math.max(slider.hit.AbsoluteSize.X, 1)
+	local t = (screenX - slider.hit.AbsolutePosition.X) / width
+	slider.set(t)
+end
+
+UIS.InputChanged:Connect(function(input)
+	if not activeSlider then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+		sliderApply(activeSlider, input.Position.X)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		activeSlider = nil
+	end
+end)
+
+local function formatDistance(v)
+	return string.format("%.2fM", v / 1e6)
+end
+
+local function formatHeight(v)
+	return string.format("%d", math.floor(v + 0.5))
+end
+
+local function formatHeightRange(v)
+	return string.format("+/- %d", math.floor(v + 0.5))
+end
+
+local function formatPinRate(v)
+	return string.format("%.3fs", v)
+end
+
+local function makeSlider(parent, y, labelText, min, max, default, fmt, onChange)
+	local row = Instance.new("Frame")
+	row.Position = UDim2.fromOffset(10, y)
+	row.Size = UDim2.new(1, -20, 0, 42)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -90, 0, 16)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 13
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextColor3 = COLORS.text
+	label.Text = labelText
+	label.Parent = row
+
+	local value = Instance.new("TextLabel")
+	value.Position = UDim2.new(1, -90, 0, 0)
+	value.Size = UDim2.fromOffset(90, 16)
+	value.BackgroundTransparency = 1
+	value.Font = Enum.Font.Gotham
+	value.TextSize = 13
+	value.TextXAlignment = Enum.TextXAlignment.Right
+	value.TextColor3 = COLORS.accent
+	value.Text = fmt(default)
+	value.Parent = row
+
+	local bar = Instance.new("Frame")
+	bar.Position = UDim2.fromOffset(0, 24)
+	bar.Size = UDim2.new(1, 0, 0, 6)
+	bar.BackgroundColor3 = Color3.fromRGB(46, 46, 54)
+	bar.BorderSizePixel = 0
+	bar.Active = false
+	bar.Parent = row
+	corner(bar, 3)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.BackgroundColor3 = COLORS.accent
+	fill.BorderSizePixel = 0
+	fill.Active = false
+	fill.Parent = bar
+	corner(fill, 3)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(14, 14)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.BackgroundColor3 = Color3.fromRGB(240, 240, 246)
+	knob.BorderSizePixel = 0
+	knob.Active = false
+	knob.Parent = bar
+	corner(knob, 7)
+
+	-- invisible strip that actually catches input
+	local hit = Instance.new("TextButton")
+	hit.Position = UDim2.fromOffset(0, 16)
+	hit.Size = UDim2.new(1, 0, 0, 22)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.AutoButtonColor = false
+	hit.Parent = row
+
+	local slider = { hit = hit, set = nil }
+
+	local function setFromT(t)
+		t = math.clamp(t, 0, 1)
+		local v = min + t * (max - min)
+		fill.Size = UDim2.fromScale(t, 1)
+		knob.Position = UDim2.fromScale(t, 0.5)
+		value.Text = fmt(v)
+		onChange(v)
+		markDirty()
+	end
+
+	slider.set = setFromT
+
+	hit.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			activeSlider = slider
+			sliderApply(slider, input.Position.X)
+		end
+	end)
+
+	setFromT((default - min) / (max - min))
+end
+
+-- ============================================================
+-- menu
+-- ============================================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "VoidHideMenu"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 9999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+-- PlayerGui draws. Some executors' gethui() returns a container that
+-- holds instances but never renders them, which is exactly what the
+-- 260x448-but-invisible check showed. PlayerGui first, hidden
+-- container only as a fallback, and never block forever on a wait
+local function attachGui(sg)
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		sg.Parent = pg
+		return true
+	end
+
+	local ok = pcall(function()
+		if typeof(gethui) == "function" then
+			sg.Parent = gethui()
+		elseif typeof(get_hidden_gui) == "function" then
+			sg.Parent = get_hidden_gui()
+		end
+	end)
+	if ok and sg.Parent then
+		return true
+	end
+
+	pg = player:WaitForChild("PlayerGui", 10)
+	if pg then
+		sg.Parent = pg
+		return true
+	end
+	return false
+end
+
+if not attachGui(gui) then
+	warn("[VoidHide] could not attach ScreenGui (no PlayerGui, no gethui)")
+end
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(260, 448)
+main.Position = UDim2.fromOffset(48, 120)
+main.BackgroundColor3 = COLORS.bg
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = gui
+corner(main, 10)
+outline(main)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 30)
+header.BackgroundColor3 = COLORS.panel
+header.BorderSizePixel = 0
+header.Active = true
+header.Parent = main
+corner(header, 10)
+
+local hint = Instance.new("TextLabel")
+hint.AnchorPoint = Vector2.new(1, 0.5)
+hint.Position = UDim2.new(1, -10, 0.5, 0)
+hint.Size = UDim2.fromOffset(40, 16)
+hint.BackgroundTransparency = 1
+hint.Font = Enum.Font.Gotham
+hint.TextSize = 11
+hint.TextXAlignment = Enum.TextXAlignment.Right
+hint.TextColor3 = COLORS.dim
+hint.Text = "RS"
+hint.Parent = header
+
+local function makeTab(text, x, width)
+	local b = Instance.new("TextButton")
+	b.Position = UDim2.fromOffset(x, 4)
+	b.Size = UDim2.fromOffset(width, 22)
+	b.BackgroundColor3 = COLORS.panel
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 12
+	b.AutoButtonColor = false
+	b.Text = text
+	b.TextColor3 = COLORS.text
+	b.Parent = header
+	corner(b, 5)
+	return b
+end
+
+local tabMainButton = makeTab("Main", 8, 46)
+local tabRageButton = makeTab("Rage", 58, 46)
+local tabAimButton  = makeTab("Aim",  108, 46)
+
+local pageMain = Instance.new("Frame")
+pageMain.Position = UDim2.fromOffset(0, 30)
+pageMain.Size = UDim2.new(1, 0, 1, -30)
+pageMain.BackgroundTransparency = 1
+pageMain.Parent = main
+
+local pageRage = Instance.new("Frame")
+pageRage.Position = UDim2.fromOffset(0, 30)
+pageRage.Size = UDim2.new(1, 0, 1, -30)
+pageRage.BackgroundTransparency = 1
+pageRage.Visible = false
+pageRage.Parent = main
+
+local pageAim = Instance.new("Frame")
+pageAim.Position = UDim2.fromOffset(0, 30)
+pageAim.Size = UDim2.new(1, 0, 1, -30)
+pageAim.BackgroundTransparency = 1
+pageAim.Visible = false
+pageAim.Parent = main
+
+local TABS = {
+	main = { page = pageMain, button = tabMainButton },
+	rage = { page = pageRage, button = tabRageButton },
+	aim  = { page = pageAim,  button = tabAimButton  },
+}
+
+local function selectTab(name)
+	for key, t in pairs(TABS) do
+		local active = key == name
+		t.page.Visible = active
+		t.button.BackgroundColor3 = active and COLORS.accent or COLORS.panel
+		t.button.TextColor3 = active and Color3.fromRGB(12, 18, 28) or COLORS.text
+	end
+end
+
+tabMainButton.MouseButton1Click:Connect(function()
+	selectTab("main")
+end)
+
+tabRageButton.MouseButton1Click:Connect(function()
+	selectTab("rage")
+end)
+
+tabAimButton.MouseButton1Click:Connect(function()
+	selectTab("aim")
+end)
+
+selectTab("main")
+
+-- ============================================================
+-- enable / disable
+-- ============================================================
+local toggleButton
+local refreshToggle = function() end
+
+local function setEnabled(on)
+	if on == state.Enabled then return end
+
+	-- jitter and rage are mutually exclusive; killing the feature
+	-- must also release rage or the loop keeps teleporting
+	if not on and state.RageOn then
+		setRage(false)
+	end
+
+	state.Enabled = on
+
+	if root and root.Parent and humanoid then
+		if on then
+			savedCFrame = root.CFrame       -- remember ground before jitter
+			root.CFrame = jitterCFrame()
+			root.Anchored = true
+			setJitterStates(humanoid, true)
+			humanoid.Health = humanoid.MaxHealth
+		else
+			if savedCFrame then
+				root.CFrame = savedCFrame   -- snap back to ground
+			end
+			root.Anchored = false
+			humanoid.AutoRotate = true
+			setJitterStates(humanoid, false)
+			humanoid.Health = humanoid.MaxHealth
+		end
+	end
+
+	syncVelocityNoise()
+	refreshToggle()
+	markDirty()
+end
+
+toggleButton = Instance.new("TextButton")
+toggleButton.Position = UDim2.fromOffset(10, 36)
+toggleButton.Size = UDim2.new(1, -102, 0, 26)
+toggleButton.BackgroundColor3 = COLORS.panel
+toggleButton.BorderSizePixel = 0
+toggleButton.Font = Enum.Font.GothamMedium
+toggleButton.TextSize = 13
+toggleButton.AutoButtonColor = false
+toggleButton.Text = "Feature: ON"
+toggleButton.Parent = pageMain
+corner(toggleButton, 6)
+outline(toggleButton)
+
+local keyButton = Instance.new("TextButton")
+keyButton.Position = UDim2.fromOffset(176, 36)
+keyButton.Size = UDim2.fromOffset(74, 26)
+keyButton.BackgroundColor3 = COLORS.panel
+keyButton.BorderSizePixel = 0
+keyButton.Font = Enum.Font.Gotham
+keyButton.TextSize = 12
+keyButton.TextColor3 = COLORS.dim
+keyButton.AutoButtonColor = false
+keyButton.Text = "Key: V"
+keyButton.Parent = pageMain
+corner(keyButton, 6)
+outline(keyButton)
+
+refreshToggle = function()
+	if state.Enabled then
+		toggleButton.Text = "Feature: ON"
+		toggleButton.BackgroundColor3 = COLORS.accent
+		toggleButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		toggleButton.Text = "Feature: OFF"
+		toggleButton.BackgroundColor3 = COLORS.panel
+		toggleButton.TextColor3 = COLORS.text
+	end
+end
+
+toggleButton.MouseButton1Click:Connect(function()
+	setEnabled(not state.Enabled)
+end)
+
+refreshToggle()
+
+-- sliders (main tab)
+makeSlider(pageMain, 70,  "Jitter Radius", 1e6,  20e6, state.Distance, formatDistance, function(v) state.Distance = v end)
+makeSlider(pageMain, 114, "Height",        0,    10000, state.Height,  formatHeight,   function(v) state.Height = v end)
+makeSlider(pageMain, 158, "Height Range",  0,    10000, state.HeightJitter, formatHeightRange, function(v) state.HeightJitter = v end)
+makeSlider(pageMain, 202, "Pin Rate",      0.01, 1.0,   state.PinRate,  formatPinRate,  function(v) state.PinRate = v end)
+makeSlider(pageMain, 246, "Underground",   0,    10000, state.Depth,   formatHeight,   function(v) state.Depth = v end)
+
+-- ============================================================
+-- velocity noise toggle (main tab)
+-- ============================================================
+local velocityButton = Instance.new("TextButton")
+velocityButton.Position = UDim2.fromOffset(10, 290)
+velocityButton.Size = UDim2.new(1, -20, 0, 24)
+velocityButton.BackgroundColor3 = COLORS.panel
+velocityButton.BorderSizePixel = 0
+velocityButton.Font = Enum.Font.GothamMedium
+velocityButton.TextSize = 12
+velocityButton.AutoButtonColor = false
+velocityButton.Text = "Velocity Noise: OFF"
+velocityButton.Parent = pageMain
+corner(velocityButton, 6)
+outline(velocityButton)
+
+local function refreshVelocity()
+	if state.VelocityNoise then
+		velocityButton.Text = "Velocity Noise: ON"
+		velocityButton.BackgroundColor3 = COLORS.accent
+		velocityButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		velocityButton.Text = "Velocity Noise: OFF"
+		velocityButton.BackgroundColor3 = COLORS.panel
+		velocityButton.TextColor3 = COLORS.text
+	end
+end
+
+velocityButton.MouseButton1Click:Connect(function()
+	state.VelocityNoise = not state.VelocityNoise
+	syncVelocityNoise()
+	refreshVelocity()
+	markDirty()
+end)
+
+refreshVelocity()
+
+-- ============================================================
+-- full vertical toggle (main tab)
+-- ============================================================
+local verticalButton = Instance.new("TextButton")
+verticalButton.Position = UDim2.fromOffset(10, 318)
+verticalButton.Size = UDim2.new(1, -20, 0, 24)
+verticalButton.BackgroundColor3 = COLORS.panel
+verticalButton.BorderSizePixel = 0
+verticalButton.Font = Enum.Font.GothamMedium
+verticalButton.TextSize = 12
+verticalButton.AutoButtonColor = false
+verticalButton.Text = "Full Vertical: ON"
+verticalButton.Parent = pageMain
+corner(verticalButton, 6)
+outline(verticalButton)
+
+local function refreshVertical()
+	if state.FullVertical then
+		verticalButton.Text = "Full Vertical: ON"
+		verticalButton.BackgroundColor3 = COLORS.accent
+		verticalButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		verticalButton.Text = "Full Vertical: OFF"
+		verticalButton.BackgroundColor3 = COLORS.panel
+		verticalButton.TextColor3 = COLORS.text
+	end
+end
+
+verticalButton.MouseButton1Click:Connect(function()
+	state.FullVertical = not state.FullVertical
+	refreshVertical()
+	markDirty()
+end)
+
+refreshVertical()
+
+-- ============================================================
+-- rage tab
+-- ============================================================
+local rageButton
+local targetButton
+
+rageRefresh = function()
+	if state.RageOn then
+		rageButton.Text = "Rage: ON"
+		rageButton.BackgroundColor3 = COLORS.accent
+		rageButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		rageButton.Text = "Rage: OFF"
+		rageButton.BackgroundColor3 = COLORS.panel
+		rageButton.TextColor3 = COLORS.text
+	end
+end
+
+refreshTarget = function()
+	if state.RageTarget and state.RageTarget.Parent then
+		targetButton.Text = "Target: " .. state.RageTarget.Name
+		targetButton.TextColor3 = COLORS.text
+	else
+		state.RageTarget = nil
+		targetButton.Text = "Target: none"
+		targetButton.TextColor3 = COLORS.dim
+	end
+end
+
+rageButton = Instance.new("TextButton")
+rageButton.Position = UDim2.fromOffset(10, 36)
+rageButton.Size = UDim2.new(1, -20, 0, 26)
+rageButton.BackgroundColor3 = COLORS.panel
+rageButton.BorderSizePixel = 0
+rageButton.Font = Enum.Font.GothamMedium
+rageButton.TextSize = 13
+rageButton.AutoButtonColor = false
+rageButton.Text = "Rage: OFF"
+rageButton.Parent = pageRage
+corner(rageButton, 6)
+outline(rageButton)
+
+targetButton = Instance.new("TextButton")
+targetButton.Position = UDim2.fromOffset(10, 70)
+targetButton.Size = UDim2.new(1, -20, 0, 26)
+targetButton.BackgroundColor3 = COLORS.panel
+targetButton.BorderSizePixel = 0
+targetButton.Font = Enum.Font.Gotham
+targetButton.TextSize = 12
+targetButton.TextColor3 = COLORS.dim
+targetButton.AutoButtonColor = false
+targetButton.Text = "Target: none"
+targetButton.Parent = pageRage
+corner(targetButton, 6)
+outline(targetButton)
+
+local function cycleTarget()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			table.insert(list, p)
+		end
+	end
+
+	if #list == 0 then
+		state.RageTarget = nil
+		refreshTarget()
+		return
+	end
+
+	local nextIndex = 1
+	for i, p in ipairs(list) do
+		if p == state.RageTarget then
+			nextIndex = (i % #list) + 1
+			break
+		end
+	end
+
+	state.RageTarget = list[nextIndex]
+	refreshTarget()
+end
+
+local function formatSpread(v)
+	return string.format("%.2f", v)
+end
+
+local function formatSeconds(v)
+	return string.format("%.1fs", v)
+end
+
+makeSlider(pageRage, 96,  "Rage Radius", 0, 20, state.RageRadius, formatHeight, function(v) state.RageRadius = v end)
+makeSlider(pageRage, 140, "Rage Spread", 0, 3,  state.RageSpread, formatSpread, function(v) state.RageSpread = v end)
+
+local function makeMiniToggle(y, text, key, x, width, parent)
+	local b = Instance.new("TextButton")
+	b.Position = UDim2.fromOffset(x or 10, y)
+	b.Size = UDim2.fromOffset(width or 240, 24)
+	b.BackgroundColor3 = COLORS.panel
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 11
+	b.AutoButtonColor = false
+	b.TextColor3 = COLORS.text
+	b.Parent = parent or pageRage
+	corner(b, 6)
+	outline(b)
+
+	local function refresh()
+		if state[key] then
+			b.Text = text .. ": ON"
+			b.BackgroundColor3 = COLORS.accent
+			b.TextColor3 = Color3.fromRGB(12, 18, 28)
+		else
+			b.Text = text .. ": OFF"
+			b.BackgroundColor3 = COLORS.panel
+			b.TextColor3 = COLORS.text
+		end
+	end
+
+	b.MouseButton1Click:Connect(function()
+		state[key] = not state[key]
+		refresh()
+		markDirty()
+	end)
+
+	refresh()
+	return b
+end
+
+-- three flags share one row to keep the tab short
+makeMiniToggle(186, "Contact", "RageContact", 10,  74)
+makeMiniToggle(186, "Lead",    "RageLead",    90,  74)
+makeMiniToggle(186, "Face",    "RageFace",    170, 74)
+
+makeMiniToggle(214, "Pulse", "RagePulse")
+
+makeSlider(pageRage, 242, "Appear Every", 1,   60, state.PulseEvery, formatSeconds, function(v) state.PulseEvery = v end)
+makeSlider(pageRage, 286, "Stay For",     0.1, 30, state.PulseStay,  formatSeconds, function(v) state.PulseStay = v end)
+
+makeSlider(pageRage, 332, "Ground Bob", 0, 20, state.RageVertical, formatHeight, function(v) state.RageVertical = v end)
+
+local rageInfo = Instance.new("TextLabel")
+rageInfo.Position = UDim2.fromOffset(10, 378)
+rageInfo.Size = UDim2.new(1, -20, 0, 38)
+rageInfo.BackgroundTransparency = 1
+rageInfo.Font = Enum.Font.Gotham
+rageInfo.TextSize = 11
+rageInfo.TextXAlignment = Enum.TextXAlignment.Left
+rageInfo.TextYAlignment = Enum.TextYAlignment.Top
+rageInfo.TextWrapped = true
+rageInfo.TextColor3 = COLORS.dim
+rageInfo.Text = "Ground Bob measures from the floor under the target: half the frames sit slightly under the surface, half slightly over."
+rageInfo.Parent = pageRage
+
+rageButton.MouseButton1Click:Connect(function()
+	setRage(not state.RageOn)
+end)
+
+targetButton.MouseButton1Click:Connect(function()
+	cycleTarget()
+end)
+
+rageRefresh()
+refreshTarget()
+
+-- ============================================================
+-- aim tab (universal ragebot)
+-- camera lock for anything that reads the camera or mouse ray,
+-- silent aim for anything that fires a remote with a target
+-- ============================================================
+local aimButton
+local aimTargetButton
+local aimPartButton
+
+local function refreshAim()
+	if state.AimOn then
+		aimButton.Text = "Aimbot: ON"
+		aimButton.BackgroundColor3 = COLORS.accent
+		aimButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		aimButton.Text = "Aimbot: OFF"
+		aimButton.BackgroundColor3 = COLORS.panel
+		aimButton.TextColor3 = COLORS.text
+	end
+end
+
+local function refreshAimTarget()
+	if state.AimTarget and state.AimTarget.Parent then
+		aimTargetButton.Text = "Focus: " .. state.AimTarget.Name
+		aimTargetButton.TextColor3 = COLORS.text
+	else
+		state.AimTarget = nil
+		aimTargetButton.Text = "Focus: Auto"
+		aimTargetButton.TextColor3 = COLORS.dim
+	end
+end
+
+local function refreshAimPart()
+	aimPartButton.Text = "Aim Part: " .. state.AimPart
+end
+
+aimButton = Instance.new("TextButton")
+aimButton.Position = UDim2.fromOffset(10, 36)
+aimButton.Size = UDim2.new(1, -20, 0, 26)
+aimButton.BackgroundColor3 = COLORS.panel
+aimButton.BorderSizePixel = 0
+aimButton.Font = Enum.Font.GothamMedium
+aimButton.TextSize = 13
+aimButton.AutoButtonColor = false
+aimButton.Text = "Aimbot: OFF"
+aimButton.Parent = pageAim
+corner(aimButton, 6)
+outline(aimButton)
+
+aimTargetButton = Instance.new("TextButton")
+aimTargetButton.Position = UDim2.fromOffset(10, 70)
+aimTargetButton.Size = UDim2.new(1, -20, 0, 26)
+aimTargetButton.BackgroundColor3 = COLORS.panel
+aimTargetButton.BorderSizePixel = 0
+aimTargetButton.Font = Enum.Font.Gotham
+aimTargetButton.TextSize = 12
+aimTargetButton.TextColor3 = COLORS.dim
+aimTargetButton.AutoButtonColor = false
+aimTargetButton.Text = "Focus: Auto"
+aimTargetButton.Parent = pageAim
+corner(aimTargetButton, 6)
+outline(aimTargetButton)
+
+local function formatDegrees(v)
+	return string.format("%d deg", math.floor(v + 0.5))
+end
+
+local function formatSmooth(v)
+	return string.format("%.1f", v)
+end
+
+local function formatLead(v)
+	return string.format("%d ms", math.floor(v * 1000 + 0.5))
+end
+
+makeSlider(pageAim, 104, "FOV",        1,   180, state.AimFov,     formatDegrees, function(v) state.AimFov = v end)
+makeSlider(pageAim, 148, "Smooth",     1,   20,  state.AimSmooth,  formatSmooth,  function(v) state.AimSmooth = v end)
+makeSlider(pageAim, 192, "Prediction", 0,   0.5, state.AimPredict, formatLead,    function(v) state.AimPredict = v end)
+
+makeMiniToggle(236, "Silent", "SilentOn", 10,  74, pageAim)
+makeMiniToggle(236, "Wall",   "AimWall",  90,  74, pageAim)
+makeMiniToggle(236, "Team",   "AimTeam",  170, 74, pageAim)
+
+aimPartButton = Instance.new("TextButton")
+aimPartButton.Position = UDim2.fromOffset(10, 264)
+aimPartButton.Size = UDim2.new(1, -20, 0, 24)
+aimPartButton.BackgroundColor3 = COLORS.panel
+aimPartButton.BorderSizePixel = 0
+aimPartButton.Font = Enum.Font.GothamMedium
+aimPartButton.TextSize = 11
+aimPartButton.TextColor3 = COLORS.text
+aimPartButton.AutoButtonColor = false
+aimPartButton.Text = "Aim Part: Head"
+aimPartButton.Parent = pageAim
+corner(aimPartButton, 6)
+outline(aimPartButton)
+
+local aimInfo = Instance.new("TextLabel")
+aimInfo.Position = UDim2.fromOffset(10, 300)
+aimInfo.Size = UDim2.new(1, -20, 0, 60)
+aimInfo.BackgroundTransparency = 1
+aimInfo.Font = Enum.Font.Gotham
+aimInfo.TextSize = 11
+aimInfo.TextXAlignment = Enum.TextXAlignment.Left
+aimInfo.TextYAlignment = Enum.TextYAlignment.Top
+aimInfo.TextWrapped = true
+aimInfo.TextColor3 = COLORS.dim
+aimInfo.Text = "Aimbot drives the camera, so anything aimed with the mouse ray follows it. Silent rewrites target arguments on FireServer/InvokeServer and spoofs Mouse.Hit/UnitRay, so the shot lands without moving your view. Focus Auto picks whoever is closest to the crosshair."
+aimInfo.Parent = pageAim
+
+makeMiniToggle(366, "Silent Debug", "SilentDebug", 10, 240, pageAim)
+
+local AIM_PARTS = { "Head", "Torso", "Root" }
+
+aimButton.MouseButton1Click:Connect(function()
+	state.AimOn = not state.AimOn
+	refreshAim()
+	markDirty()
+end)
+
+aimTargetButton.MouseButton1Click:Connect(function()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			table.insert(list, p)
+		end
+	end
+
+	if #list == 0 then
+		state.AimTarget = nil
+		refreshAimTarget()
+		return
+	end
+
+	if not (state.AimTarget and state.AimTarget.Parent) then
+		state.AimTarget = list[1]            -- Auto -> first player
+		refreshAimTarget()
+		return
+	end
+
+	local idx = 1
+	for i, p in ipairs(list) do
+		if p == state.AimTarget then
+			idx = i + 1
+			break
+		end
+	end
+
+	-- one step past the end clears the pick and drops back to Auto
+	state.AimTarget = list[idx]
+	refreshAimTarget()
+end)
+
+aimPartButton.MouseButton1Click:Connect(function()
+	local pos = 1
+	for i, name in ipairs(AIM_PARTS) do
+		if name == state.AimPart then
+			pos = (i % #AIM_PARTS) + 1
+			break
+		end
+	end
+	state.AimPart = AIM_PARTS[pos]
+	refreshAimPart()
+	markDirty()
+end)
+
+refreshAim()
+refreshAimTarget()
+refreshAimPart()
+
+-- ============================================================
+-- position readout (child of main -> follows the drag)
+-- ============================================================
+local posFrame = Instance.new("Frame")
+posFrame.Size = UDim2.fromOffset(150, 106)
+posFrame.Position = UDim2.new(1, 8, 0, 0)
+posFrame.BackgroundColor3 = COLORS.bg
+posFrame.BorderSizePixel = 0
+posFrame.Parent = main
+corner(posFrame, 10)
+outline(posFrame)
+
+local posTitle = Instance.new("TextLabel")
+posTitle.Position = UDim2.fromOffset(10, 8)
+posTitle.Size = UDim2.new(1, -20, 0, 14)
+posTitle.BackgroundTransparency = 1
+posTitle.Font = Enum.Font.GothamBold
+posTitle.TextSize = 11
+posTitle.TextXAlignment = Enum.TextXAlignment.Left
+posTitle.TextColor3 = COLORS.dim
+posTitle.Text = "POSITION"
+posTitle.Parent = posFrame
+
+local function coordRow(y, tag)
+	local l = Instance.new("TextLabel")
+	l.Position = UDim2.fromOffset(10, y)
+	l.Size = UDim2.new(1, -20, 0, 16)
+	l.BackgroundTransparency = 1
+	l.Font = Enum.Font.Code
+	l.TextSize = 13
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextColor3 = COLORS.text
+	l.Text = tag .. "   0"
+	l.Parent = posFrame
+	return l
+end
+
+local xLabel = coordRow(28, "X")
+local yLabel = coordRow(46, "Y")
+local zLabel = coordRow(64, "Z")
+local movesLabel = coordRow(82, "MOVES")
+
+task.spawn(function()
+	while true do
+		if root and root.Parent then
+			local p = root.Position
+			xLabel.Text = string.format("X   %d", math.floor(p.X + 0.5))
+			yLabel.Text = string.format("Y   %d", math.floor(p.Y + 0.5))
+			zLabel.Text = string.format("Z   %d", math.floor(p.Z + 0.5))
+			movesLabel.Text = string.format("MOVES  %d", moveCount)
+		end
+		if state.RageTarget and not state.RageTarget.Parent then
+			state.RageTarget = nil
+			refreshTarget()
+		end
+		if state.AimTarget and not state.AimTarget.Parent then
+			state.AimTarget = nil
+			refreshAimTarget()
+		end
+		task.wait(0.1)
+	end
+end)
+
+-- ============================================================
+-- target hp hud (screen center, rage only)
+-- quiet chrome: one surface step, one hairline, a 4px bar that
+-- carries the only color. no percent overlay, no hue gradient.
+-- ============================================================
+local HP_OK   = Color3.fromRGB(96, 156, 110)
+local HP_WARN = Color3.fromRGB(178, 146, 70)
+local HP_LOW  = Color3.fromRGB(170, 84, 84)
+
+local hud = Instance.new("Frame")
+hud.AnchorPoint = Vector2.new(0.5, 0)
+hud.Position = UDim2.new(0.5, 0, 0, 96)
+hud.Size = UDim2.fromOffset(232, 50)
+hud.BackgroundColor3 = COLORS.bg
+hud.BackgroundTransparency = 0.05
+hud.BorderSizePixel = 0
+hud.Visible = false
+hud.ZIndex = 20           -- whole subtree above the menu, whatever its ZIndex
+hud.Parent = gui
+corner(hud, 6)
+local hudStroke = outline(hud)
+hudStroke.Transparency = 0.25
+
+local hudName = Instance.new("TextLabel")
+hudName.Position = UDim2.fromOffset(12, 10)
+hudName.Size = UDim2.new(1, -124, 0, 16)
+hudName.BackgroundTransparency = 1
+hudName.Font = Enum.Font.GothamMedium
+hudName.TextSize = 13
+hudName.TextXAlignment = Enum.TextXAlignment.Left
+hudName.TextTruncate = Enum.TextTruncate.AtEnd
+hudName.TextColor3 = COLORS.text
+hudName.Text = ""
+hudName.Parent = hud
+
+local hudHp = Instance.new("TextLabel")
+hudHp.AnchorPoint = Vector2.new(1, 0)
+hudHp.Position = UDim2.new(1, -12, 0, 10)
+hudHp.Size = UDim2.fromOffset(96, 16)
+hudHp.BackgroundTransparency = 1
+hudHp.Font = Enum.Font.Code
+hudHp.TextSize = 12
+hudHp.TextXAlignment = Enum.TextXAlignment.Right
+hudHp.TextColor3 = COLORS.dim
+hudHp.Text = ""
+hudHp.Parent = hud
+
+local hudBar = Instance.new("Frame")
+hudBar.Position = UDim2.fromOffset(12, 32)
+hudBar.Size = UDim2.new(1, -24, 0, 4)
+hudBar.BackgroundColor3 = Color3.fromRGB(38, 38, 44)
+hudBar.BorderSizePixel = 0
+hudBar.Parent = hud
+corner(hudBar, 2)
+
+local hudFill = Instance.new("Frame")
+hudFill.Size = UDim2.fromScale(1, 1)
+hudFill.BackgroundColor3 = HP_OK
+hudFill.BorderSizePixel = 0
+hudFill.Parent = hudBar
+corner(hudFill, 2)
+
+local function hudSetBar(ratio)
+	hudFill.Size = UDim2.fromScale(ratio, 1)
+	if ratio > 0.5 then
+		hudFill.BackgroundColor3 = HP_OK
+	elseif ratio > 0.25 then
+		hudFill.BackgroundColor3 = HP_WARN
+	else
+		hudFill.BackgroundColor3 = HP_LOW
+	end
+end
+
+-- The panel is bound to the selected target, not to the rage toggle, so
+-- it cannot silently disappear when auto-switch fails or rage drops.
+-- Auto-switch replaces a dead target the same frame it dies, so the dead
+-- body is held empty for a beat first: once per humanoid, not forever.
+local shownTarget = nil
+local shownHum    = nil
+local shownLabel  = ""
+local shownMax    = 1
+local frozenHum   = nil
+local deadHold    = 0
+local warned      = false
+
+local function hudShow(label, hpText, ratio)
+	hud.Visible  = true
+	hudName.Text = label
+	hudHp.Text   = hpText
+	hudSetBar(ratio)
+end
+
+local function hudHide()
+	shownTarget = nil
+	shownHum    = nil
+	shownLabel  = ""
+	shownMax    = 1
+	frozenHum   = nil
+	deadHold    = 0
+	hud.Visible = false
+end
+
+-- ---- health source ------------------------------------------------
+-- plenty of games never move Humanoid.Health: damage lives in an
+-- attribute, a ValueBase child, or leaderstats. first match wins,
+-- the humanoid is the last resort
+local HP_NAMES = { "Health", "health", "HP", "Hp", "hp" }
+local HP_MAX   = { "MaxHealth", "maxHealth", "MaxHP", "MaxHp", "maxHP", "maxhp" }
+
+local function attrNum(inst, names)
+	for _, n in ipairs(names) do
+		local v = inst:GetAttribute(n)
+		if type(v) == "number" then
+			return v
+		end
+	end
+	return nil
+end
+
+local function childNum(inst, names)
+	for _, n in ipairs(names) do
+		local c = inst:FindFirstChild(n)
+		if c and c:IsA("ValueBase") and type(c.Value) == "number" then
+			return c.Value
+		end
+	end
+	return nil
+end
+
+local function readHp(char, hum, plr)
+	local hp = attrNum(char, HP_NAMES)
+	if hp then
+		return hp, attrNum(char, HP_MAX) or (hum and hum.MaxHealth) or 100
+	end
+
+	hp = childNum(char, HP_NAMES)
+	if hp then
+		return hp, childNum(char, HP_MAX) or (hum and hum.MaxHealth) or 100
+	end
+
+	local ls = plr and plr:FindFirstChild("leaderstats")
+	if ls then
+		hp = childNum(ls, HP_NAMES)
+		if hp then
+			return hp, childNum(ls, HP_MAX) or 100
+		end
+	end
+
+	if hum then
+		if hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead then
+			return 0, hum.MaxHealth
+		end
+		return hum.Health, hum.MaxHealth
+	end
+	return nil
+end
+
+-- one line per target, so we can see where this game keeps health
+local probed = nil
+local function probeHealth(target, char, hum)
+	if probed == target then return end
+	probed = target
+
+	local parts = {
+		string.format("hum=%s/%s dead=%s",
+			tostring(hum.Health), tostring(hum.MaxHealth), tostring(hum.Health <= 0)),
+	}
+	for k, v in pairs(char:GetAttributes()) do
+		parts[#parts + 1] = string.format("attr %s=%s", k, tostring(v))
+	end
+	for _, c in ipairs(char:GetChildren()) do
+		if c:IsA("ValueBase") then
+			parts[#parts + 1] = string.format("val %s=%s", c.Name, tostring(c.Value))
+		end
+	end
+	print("[VoidHide] health probe " .. target.Name .. ": " .. table.concat(parts, " | "))
+end
+
+task.spawn(function()
+	while true do
+		local ok, err = pcall(function()
+			local now    = os.clock()
+			local target = state.RageTarget
+
+			-- arm the death freeze exactly once per humanoid; without
+			-- this guard a corpse still in the world would re-arm the
+			-- hold every tick and the bar would sit at zero forever
+			if shownHum and (not shownHum.Parent or shownHum.Health <= 0)
+				and shownHum ~= frozenHum then
+				frozenHum = shownHum
+				deadHold  = now + 1.2
+			end
+
+			if now < deadHold then
+				hudShow(shownLabel,
+					string.format("0 / %d", math.floor(shownMax + 0.5)), 0)
+				return
+			end
+
+			if not (target and target.Parent) then
+				if state.RageOn then
+					-- rage without a target: say so instead of going blank
+					shownHum   = nil
+					shownLabel = "no target"
+					shownMax   = 1
+					hudShow("no target", "", 0)
+				else
+					hudHide()
+				end
+				return
+			end
+
+			-- a new target means the old body's freeze no longer applies
+			if target ~= shownTarget then
+				shownTarget = target
+				shownHum    = nil
+				frozenHum   = nil
+				deadHold    = 0
+			end
+
+			local char = target.Character
+
+			if not char or not char.Parent then
+				-- body is gone from the world: dead, not still loading
+				shownHum   = nil
+				shownLabel = target.Name
+				shownMax   = 1
+				hudShow(shownLabel, "0", 0)
+				return
+			end
+
+			local hum = char:FindFirstChildOfClass("Humanoid")
+
+			if not hum then
+				-- selected, body still streaming in: keep the frame up
+				shownHum   = nil
+				shownLabel = target.Name
+				shownMax   = 1
+				hudShow(shownLabel, "-", 0)
+				return
+			end
+
+			probeHealth(target, char, hum)
+
+			local hp, maxHp = readHp(char, hum, target)
+			if not hp then
+				shownHum = nil
+				hudShow(target.Name, "-", 0)
+				return
+			end
+
+			shownHum   = hum
+			shownLabel = target.Name
+			shownMax   = math.max(1, maxHp)
+			hudShow(shownLabel,
+				string.format("%d / %d",
+					math.floor(hp + 0.5), math.floor(shownMax + 0.5)),
+				math.clamp(hp / shownMax, 0, 1))
+		end)
+
+		if not ok and not warned then
+			warned = true
+			warn("[VoidHide] hud: " .. tostring(err))
+		end
+
+		task.wait(0.05)
+	end
+end)
+
+-- ============================================================
+-- universal ragebot runtime
+-- camera lock covers everything that aims with the camera or the
+-- mouse ray. silent aim covers everything that sends a target to
+-- the server through FireServer/InvokeServer.
+-- ============================================================
+local camera = workspace.CurrentCamera
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	camera = workspace.CurrentCamera
+end)
+
+local PART_NAMES = {
+	Head  = { "Head" },
+	Torso = { "UpperTorso", "Torso" },
+	Root  = { "HumanoidRootPart" },
+}
+
+local function aliveChar(plr)
+	local char = plr.Character
+	if not char or not char.Parent then return nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return nil end
+	return char
+end
+
+local function aimPartOf(plr)
+	local char = aliveChar(plr)
+	if not char then return nil end
+	for _, name in ipairs(PART_NAMES[state.AimPart] or PART_NAMES.Head) do
+		local p = char:FindFirstChild(name)
+		if p and p:IsA("BasePart") then
+			return p
+		end
+	end
+	return nil
+end
+
+local function isTeammate(plr)
+	if not state.AimTeam then return false end
+	return plr.Team ~= nil and plr.Team == player.Team
+end
+
+local function angleTo(pos)
+	if not camera then return 999 end
+	local origin = camera.CFrame.Position
+	local delta  = pos - origin
+	if delta.Magnitude < 0.001 then return 0 end
+	return math.deg(math.acos(math.clamp(camera.CFrame.LookVector:Dot(delta.Unit), -1, 1)))
+end
+
+local function visible(part)
+	if not state.AimWall or not camera then return true end
+	local params = RaycastParams.new()
+	pcall(function() params.FilterType = Enum.RaycastFilterType.Exclude end)
+	if params.FilterType ~= Enum.RaycastFilterType.Exclude then
+		pcall(function() params.FilterType = Enum.RaycastFilterType.Blacklist end)
+	end
+	params.FilterDescendantsInstances = player.Character and { player.Character } or {}
+	params.IgnoreWater = true
+
+	local hit = workspace:Raycast(camera.CFrame.Position, part.Position - camera.CFrame.Position, params)
+	return hit == nil or hit.Instance:IsDescendantOf(part.Parent)
+end
+
+local function aimPoint(part)
+	if state.AimPredict > 0 then
+		return part.Position + part.AssemblyLinearVelocity * state.AimPredict
+	end
+	return part.Position
+end
+
+-- focused target when one is picked, otherwise nearest to the crosshair
+local function pickAim(fovDeg)
+	if not camera then return nil end
+	local focus = state.AimTarget
+	if focus and focus.Parent then
+		local part = aimPartOf(focus)
+		if part and (part.Position - camera.CFrame.Position).Magnitude <= AimRange then
+			return part
+		end
+		return nil
+	end
+
+	local best, bestAng = nil, fovDeg
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and not isTeammate(plr) then
+			local part = aimPartOf(plr)
+			if part and (part.Position - camera.CFrame.Position).Magnitude <= AimRange then
+				local ang = angleTo(part.Position)
+				if ang <= bestAng and visible(part) then
+					best, bestAng = part, ang
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- silent aim does not care where you look, only how close they are
+local function pickSilent()
+	local focus = state.AimTarget
+	if focus and focus.Parent then
+		local part = aimPartOf(focus)
+		if part and visible(part) then return part end
+		return nil
+	end
+
+	local origin = camera and camera.CFrame.Position or Vector3.zero
+	local best, bestDist = nil, AimRange
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and not isTeammate(plr) then
+			local part = aimPartOf(plr)
+			if part then
+				local d = (part.Position - origin).Magnitude
+				if d <= bestDist and visible(part) then
+					best, bestDist = part, d
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- camera lock
+RunService.RenderStepped:Connect(function()
+	if not state.AimOn or not camera then return end
+	pcall(function()
+		local part = pickAim(state.AimFov)
+		if not part then return end
+
+		local goal = aimPoint(part)
+		if (goal - camera.CFrame.Position).Magnitude < 0.01 then
+			return   -- target is inside the camera: lookAt would throw
+		end
+
+		local desired = CFrame.lookAt(camera.CFrame.Position, goal)
+		local alpha   = math.clamp(1 / math.max(state.AimSmooth, 1), 0, 1)
+		camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+	end)
+end)
+
+-- silent aim: swap whatever the game thinks it is shooting at
+do
+	local installed = pcall(function()
+		if type(getrawmetatable) ~= "function"
+			or type(getnamecallmethod) ~= "function"
+			or type(newcclosure) ~= "function" then
+			error("executor missing hook primitives")
+		end
+
+		local mt = getrawmetatable(game)
+		local oldNamecall = mt.__namecall
+		if not oldNamecall then error("no __namecall to hook") end
+
+		setreadonly(mt, false)
+
+		-- walk up to the character model, then to the player
+		local function ownerOf(inst)
+			local node = inst
+			while node and node ~= workspace do
+				if node:IsA("Model") then
+					local plr = Players:GetPlayerFromCharacter(node)
+					if plr then return plr end
+				end
+				node = node.Parent
+			end
+			return nil
+		end
+
+		local function enemyNear(pos, tolerance)
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= player and not isTeammate(plr) then
+					local char = plr.Character
+					if char then
+						for _, d in ipairs(char:GetDescendants()) do
+							if d:IsA("BasePart")
+								and (d.Position - pos).Magnitude <= tolerance then
+								return plr
+							end
+						end
+					end
+				end
+			end
+			return nil
+		end
+
+		local function rewrite(v, target, depth)
+			depth = depth or 0
+			if depth > 3 then return v end   -- bounded, no self-referential loop
+			local tv = typeof(v)
+			if tv == "Instance" then
+				if v:IsA("BasePart") then
+					local owner = ownerOf(v)
+					if owner and owner ~= player then
+						return target
+					end
+				end
+			elseif tv == "CFrame" then
+				if enemyNear(v.Position, 24) then
+					return CFrame.new(target.Position) * (v - v.Position)
+				end
+			elseif tv == "Vector3" then
+				if enemyNear(v, 24) then
+					return target.Position
+				end
+			elseif type(v) == "table" then
+				local copy = {}
+				for k, x in pairs(v) do
+					copy[k] = rewrite(x, target, depth + 1)
+				end
+				return copy
+			end
+			return v
+		end
+
+		local debugCount = 0
+
+		mt.__namecall = newcclosure(function(self, ...)
+			local method = getnamecallmethod()
+			if not state.SilentOn
+				or (method ~= "FireServer" and method ~= "InvokeServer" and method ~= "Fire") then
+				return oldNamecall(self, ...)
+			end
+
+			-- only touch real remote objects, never unrelated methods
+			if not (self:IsA("RemoteEvent")
+				or self:IsA("RemoteFunction")
+				or self:IsA("UnreliableRemoteEvent")) then
+				return oldNamecall(self, ...)
+			end
+
+			local args = table.pack(...)
+
+			if state.SilentDebug and debugCount < 40 then
+				debugCount = debugCount + 1
+				local sig = {}
+				for i = 1, args.n do
+					sig[i] = typeof(args[i])
+				end
+				print(string.format("[VoidHide] %s:%s(%s)",
+					tostring(self.Name), method, table.concat(sig, ", ")))
+			end
+
+			local okCall, target = pcall(pickSilent)
+			if not okCall or not target then
+				return oldNamecall(self, table.unpack(args, 1, args.n))
+			end
+
+			for i = 1, args.n do
+				local okW, replaced = pcall(rewrite, args[i], target, 0)
+				if okW then
+					args[i] = replaced
+				end
+			end
+			return oldNamecall(self, table.unpack(args, 1, args.n))
+		end)
+
+		-- second half of silent aim: games that build their own ray from
+		-- Mouse.Hit / Mouse.Target / Mouse.UnitRay never send a target at
+		-- all, they send a direction. spoof the mouse, not the remote.
+		local mouseObj = player:GetMouse()
+		local oldIndex = mt.__index
+		if oldIndex then
+			mt.__index = newcclosure(function(self, key)
+				if self == mouseObj and state.SilentOn
+					and (key == "Hit" or key == "Target" or key == "UnitRay") then
+					local ok, target = pcall(pickSilent)
+					if ok and target and camera then
+						local origin = camera.CFrame.Position
+						local delta  = target.Position - origin
+						if delta.Magnitude > 0.001 then
+							if key == "Hit" then
+								return CFrame.lookAt(target.Position, target.Position + delta.Unit)
+							elseif key == "Target" then
+								return target
+							else
+								return Ray.new(origin, delta.Unit)
+							end
+						end
+					end
+				end
+				return oldIndex(self, key)
+			end)
+		end
+
+		setreadonly(mt, true)
+		return true
+	end)
+
+	if not installed then
+		-- silent aim will simply do nothing; the camera lock still works
+		state.SilentOn = false
+		markDirty()
+		warn("[VoidHide] silent aim unavailable in this executor")
+	end
+end
+
+-- ============================================================
+-- drag
+-- ============================================================
+local draggingMenu = false
+local dragOffset = Vector2.zero
+
+-- clicks on the tab buttons must not start a drag
+local function overControl(screenPos)
+	for _, b in ipairs({ tabMainButton, tabRageButton, tabAimButton }) do
+		local p = b.AbsolutePosition
+		local s = b.AbsoluteSize
+		if screenPos.X >= p.X and screenPos.X <= p.X + s.X
+			and screenPos.Y >= p.Y and screenPos.Y <= p.Y + s.Y then
+			return true
+		end
+	end
+	return false
+end
+
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		if overControl(Vector2.new(input.Position.X, input.Position.Y)) then
+			return
+		end
+		draggingMenu = true
+		dragOffset = Vector2.new(input.Position.X, input.Position.Y) - main.AbsolutePosition
+	end
+end)
+
+UIS.InputChanged:Connect(function(input)
+	if not draggingMenu then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+		main.Position = UDim2.fromOffset(
+			input.Position.X - dragOffset.X,
+			input.Position.Y - dragOffset.Y
+		)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		draggingMenu = false
+	end
+end)
+
+-- ============================================================
+-- keybind capture + toggle
+-- ============================================================
+local capturingKey = false
+
+local function refreshKeybind()
+	keyButton.Text = "Key: " .. state.Keybind.Name
+end
+
+refreshKeybind()
+
+keyButton.MouseButton1Click:Connect(function()
+	capturingKey = true
+	keyButton.Text = "Press a key"
+end)
+
+UIS.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if UIS:GetFocusedTextBox() then return end
+
+	if capturingKey then
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		if input.KeyCode == Enum.KeyCode.Escape then
+			capturingKey = false
+			refreshKeybind()
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Unknown then return end
+		if input.KeyCode == Enum.KeyCode.RightShift then
+			keyButton.Text = "Reserved"
+			task.delay(0.8, function()
+				capturingKey = false
+				refreshKeybind()
+			end)
+			return
+		end
+		state.Keybind = input.KeyCode
+		capturingKey = false
+		refreshKeybind()
+		markDirty()
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		main.Visible = not main.Visible
+		return
+	end
+
+	if input.KeyCode == state.Keybind then
+		setEnabled(not state.Enabled)
+	end
+end)
+
+-- ============================================================
+-- start: all UI exists before this point, so nothing that yields
+-- can delay it
+-- ============================================================
+-- ============================================================
+-- kill roblox automatic translation
+-- text objects default to AutoLocalize = true, so the game's
+-- LocalizationTable rewrites our labels into the client language:
+-- "FOV" becomes 视野范围, "ms" becomes 毫秒, and the menu comes out
+-- half translated. every text object opts out, including late ones.
+-- ============================================================
+local function noAutoLocalize(inst)
+	pcall(function()
+		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+			inst.AutoLocalize = false
+		end
+	end)
+end
+
+for _, d in ipairs(gui:GetDescendants()) do
+	noAutoLocalize(d)
+end
+
+gui.DescendantAdded:Connect(noAutoLocalize)
+
+print("[VoidHide] ui ready")
+
+-- one-shot layout self-check: if the menu is invisible, this says
+-- whether it is unmounted, unparented, or laid out but hidden
+task.delay(1, function()
+	pcall(function()
+		local gsz = main.AbsoluteSize
+		local gpos = main.AbsolutePosition
+		print(string.format(
+			"[VoidHide] check: gui=%s  main=%s  size=%dx%d  pos=%d,%d  visible=%s  enabled=%s",
+			gui.Parent and gui.Parent:GetFullName() or "NIL",
+			main.Parent and main.Parent:GetFullName() or "NIL",
+			gsz.X, gsz.Y, gpos.X, gpos.Y,
+			tostring(main.Visible), tostring(gui.Enabled)))
+	end)
+end)
+
+task.spawn(function()
+	if player.Character then
+		pcall(voidHide, player.Character)
+	end
+end)
+
+player.CharacterAdded:Connect(function(char)
+	pcall(voidHide, char)
+end)
+
+-- games and anti-cheats do sweep PlayerGui; if the ScreenGui is ripped
+-- out from under us, put it back instead of losing the whole menu
+task.spawn(function()
+	while true do
+		task.wait(1)
+		local ok = pcall(function()
+			if not gui.Parent then
+				attachGui(gui)
+			end
+		end)
+		if not ok then
+			break   -- gui was destroyed, not just unparented
+		end
+	end
+end)
