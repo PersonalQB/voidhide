@@ -16,10 +16,10 @@
 	                extrapolates in the wrong direction too.
 	  Feature OFF : restores the last grounded position, unanchors,
 	                and returns the humanoid to normal behavior.
-	  Camera Park : stops the camera following the character. the
-	                view stays where it was when you flipped it;
-	                rotation still works. Flipping it off hands the
-	                camera back to the game.
+	  Camera Park : optional. with Auto Cam ON, the view parks when
+	                the feature turns on and follows again when it
+	                turns off. with Auto Cam OFF the camera always
+	                follows, whatever the feature is doing.
 
 	Rage tab
 	  Rage ON     : every frame pins the character to the selected
@@ -69,7 +69,7 @@ local state = {
 	PinRate       = 0.03,   -- seconds between jitter ticks
 	Keybind       = Enum.KeyCode.V,   -- toggle key
 	VelocityNoise = false,  -- replicate random velocity too
-	CamLock       = false,  -- camera stays at the spot it froze on
+	AutoCam       = false,  -- park on feature on, follow on feature off
 	RageOn        = false,  -- rage mode on/off
 	RageRadius    = 6,      -- orbit radius around target
 	RageTarget    = nil,    -- Player
@@ -119,7 +119,7 @@ local CONFIG_KEYS = {
 	{ "Depth",         "number", 0, 10000 },
 	{ "PinRate",       "number", 0.01, 1.0 },
 	{ "VelocityNoise", "boolean" },
-	{ "CamLock",       "boolean" },
+	{ "AutoCam",       "boolean" },
 	{ "RageRadius",    "number", 0, 20 },
 	{ "RageContact",   "boolean" },
 	{ "RageSpread",    "number", 0, 3 },
@@ -188,6 +188,10 @@ local setCamLock = function() end
 
 -- assigned by the camera button once its label exists
 local refreshCamFromState = function() end
+
+-- assigned by the camera button: parks when auto is on and the
+-- feature is jittering, follows otherwise
+local applyCamPolicy = function() end
 
 local function loadConfig()
 	if type(readfile) ~= "function" then return false end
@@ -1070,6 +1074,7 @@ local function setEnabled(on)
 
 	syncVelocityNoise()
 	refreshToggle()
+	applyCamPolicy()
 	markDirty()
 end
 
@@ -1212,31 +1217,36 @@ camButton.BorderSizePixel = 0
 camButton.Font = Enum.Font.GothamMedium
 camButton.TextSize = 12
 camButton.AutoButtonColor = false
-camButton.Text = "Camera: Follow"
+camButton.Text = "Auto Cam: OFF"
 camButton.Parent = pageMain
 corner(camButton, 6)
 outline(camButton)
 
 local function refreshCamLock()
-	if state.CamLock then
-		camButton.Text = "Camera: Parked"
+	if state.AutoCam then
+		camButton.Text = "Auto Cam: ON"
 		camButton.BackgroundColor3 = COLORS.accent
 		camButton.TextColor3 = Color3.fromRGB(12, 18, 28)
 	else
-		camButton.Text = "Camera: Follow"
+		camButton.Text = "Auto Cam: OFF"
 		camButton.BackgroundColor3 = COLORS.panel
 		camButton.TextColor3 = COLORS.text
 	end
 end
 
 camButton.MouseButton1Click:Connect(function()
-	state.CamLock = not state.CamLock
-	setCamLock(state.CamLock)
+	state.AutoCam = not state.AutoCam
+	applyCamPolicy()
 	refreshCamLock()
 	markDirty()
 end)
 
 refreshCamFromState = refreshCamLock
+
+applyCamPolicy = function()
+	-- the whole point of the switch: only auto-drive when asked
+	setCamLock(state.AutoCam and state.Enabled)
+end
 
 refreshCamLock()
 
@@ -2203,7 +2213,7 @@ end
 
 RunService:BindToRenderStep("VoidHideCamPark",
 	Enum.RenderPriority.Camera.Value + 1, function()
-		if not state.CamLock or not camera or not camFrozenPos then return end
+		if not camera or not camFrozenPos then return end
 		if camera.CameraType ~= Enum.CameraType.Scriptable then
 			camera.CameraType = Enum.CameraType.Scriptable
 		end
@@ -2211,9 +2221,8 @@ RunService:BindToRenderStep("VoidHideCamPark",
 		camera.CFrame = CFrame.new(camFrozenPos) * camera.CFrame.Rotation
 	end)
 
--- camera is independent of the feature on purpose: park is a choice,
--- not a side effect. saved flag decides what a reload does.
-if state.CamLock then
+-- park only if the auto switch is on and the feature is jittering
+if state.AutoCam and state.Enabled then
 	pcall(setCamLock, true)
 end
 refreshCamFromState()
@@ -2224,7 +2233,7 @@ refreshCamFromState()
 task.spawn(function()
 	while true do
 		task.wait(1)
-		if not state.CamLock and camera
+		if camFrozenPos == nil and camera
 			and camera.CameraType == Enum.CameraType.Scriptable then
 			pcall(function()
 				camera.CameraType = Enum.CameraType.Custom
