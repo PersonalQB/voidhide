@@ -19,7 +19,9 @@
 	  Camera Park : optional. with Auto Cam ON, the view parks when
 	                the feature turns on and follows again when it
 	                turns off. with Auto Cam OFF the camera always
-	                follows, whatever the feature is doing.
+	                follows, whatever the feature is doing. while
+	                parked, scripted angle changes (respawn, tp,
+	                cutscene) are ignored; mouse look still works.
 
 	Rage tab
 	  Rage ON     : every frame pins the character to the selected
@@ -2171,15 +2173,55 @@ local camFrozenPos  = nil
 local camPrevType   = nil
 local camPrevSubject = nil
 
+-- rotation guard
+-- the game re-aims the camera at fixed angles on respawn, teleport,
+-- spectate handoff and cutscene starts. those writes arrive with no
+-- mouse movement and often as a big single-frame jump. both are
+-- rejected here so the view you had is the view you keep.
+local camLastRot     = nil
+local CAM_SNAP_DEG   = 30     -- anything past this in one frame is game
+local CAM_IDLE_DEG   = 0.35   -- any change this size with no mouse is game
+
+local function camAngle(a, b)
+	return math.acos(math.clamp(a.LookVector:Dot(b.LookVector), -1, 1))
+end
+
+local function camGuard(live)
+	if not camLastRot then
+		camLastRot = live
+		return live
+	end
+
+	local jump  = camAngle(live, camLastRot)
+	local mouse = UIS:GetMouseDelta()
+
+	-- big jump: scripted snap, keep the old angle
+	if jump > math.rad(CAM_SNAP_DEG) then
+		return camLastRot
+	end
+
+	-- small drift with no mouse input: a script tweening the view,
+	-- or the default module easing to a game-set angle. keep angle.
+	if mouse.Magnitude < 0.05 and jump > math.rad(CAM_IDLE_DEG) then
+		return camLastRot
+	end
+
+	camLastRot = live
+	return live
+end
+
 setCamLock = function(on)
 	if not camera then return end
 	if on then
 		camFrozenPos   = camera.CFrame.Position
+		camLastRot     = camera.CFrame.Rotation
 		camPrevType    = camera.CameraType
 		camPrevSubject = camera.CameraSubject
 		camera.CameraType = Enum.CameraType.Scriptable
 	else
+		local keepRot = camLastRot or camera.CFrame.Rotation
 		camFrozenPos = nil
+		camLastRot   = nil
 		pcall(function()
 			-- a parked camera can capture Scriptable as its "previous"
 			-- type, which would restore the lock forever. never do that.
@@ -2201,11 +2243,23 @@ setCamLock = function(on)
 			camera.CameraType = t
 
 			-- nudge the default camera module so it wakes up and takes
-			-- over on this frame instead of waiting for a subject change
+			-- over on this frame instead of waiting for a subject change.
+			-- place it behind the character along the angle you were
+			-- already looking, never along a hardcoded one: a fixed
+			-- restore angle is what yanks the view on release.
 			if rt then
+				local look = keepRot.LookVector
+				local flat = Vector3.new(look.X, 0, look.Z)
+				if flat.Magnitude < 1e-3 then
+					flat = Vector3.new(0, 0, -1)
+				end
+				flat = flat.Unit
+
 				camera.CFrame = CFrame.lookAt(
-					rt.Position + Vector3.new(0, 8, 14),
-					rt.Position)
+					rt.Position - flat * 12 + Vector3.new(0, 7, 0),
+					rt.Position + Vector3.new(0, 1, 0))
+			else
+				camera.CFrame = CFrame.new(camera.CFrame.Position) * keepRot
 			end
 		end)
 	end
@@ -2217,8 +2271,10 @@ RunService:BindToRenderStep("VoidHideCamPark",
 		if camera.CameraType ~= Enum.CameraType.Scriptable then
 			camera.CameraType = Enum.CameraType.Scriptable
 		end
-		-- keep the yaw/pitch whatever wants to drive it, freeze only xyz
-		camera.CFrame = CFrame.new(camFrozenPos) * camera.CFrame.Rotation
+		-- position always frozen; rotation is yours unless the game
+		-- tries to take it, in which case the guard holds it
+		local rot = camGuard(camera.CFrame.Rotation)
+		camera.CFrame = CFrame.new(camFrozenPos) * rot
 	end)
 
 -- park only if the auto switch is on and the feature is jittering
