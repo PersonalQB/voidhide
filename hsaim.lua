@@ -39,6 +39,10 @@ local LocalPlayer = Players.LocalPlayer
 ---------------------------------------------------------------------------
 local fovCircle
 local hud
+local fallbackGui
+local fovCircleGui
+local fovStroke
+local hudGui
 
 if Drawing then
 	fovCircle = Drawing.new("Circle")
@@ -56,6 +60,60 @@ if Drawing then
 	hud.Color = Color3.fromRGB(200, 200, 200)
 	hud.Visible = CONFIG.ShowHUD
 	hud.Text = "hsaim :: loaded"
+end
+
+-- executors without the Drawing library: gui ring + hud instead
+if not fovCircle then
+	local ok, hui = pcall(function()
+		return gethui()
+	end)
+	local dest = (ok and hui) or game:GetService("CoreGui")
+	local sg
+	local built = pcall(function()
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_draw"
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 50
+		sg.Parent = dest
+	end)
+	if not built or not sg then
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_draw"
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 50
+		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+	fallbackGui = sg
+
+	fovCircleGui = Instance.new("Frame")
+	fovCircleGui.Name = "Fov"
+	fovCircleGui.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCircleGui.BackgroundTransparency = 1
+	fovCircleGui.BorderSizePixel = 0
+	fovCircleGui.Visible = CONFIG.ShowFOV
+	fovStroke = Instance.new("UIStroke")
+	fovStroke.Color = Color3.fromRGB(255, 255, 255)
+	fovStroke.Thickness = 1.5
+	fovStroke.Transparency = 0.45
+	fovStroke.Parent = fovCircleGui
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0.5, 0)
+	corner.Parent = fovCircleGui
+	fovCircleGui.Parent = sg
+
+	hudGui = Instance.new("TextLabel")
+	hudGui.Name = "Hud"
+	hudGui.BackgroundTransparency = 1
+	hudGui.Font = Enum.Font.Code
+	hudGui.TextSize = 13
+	hudGui.TextXAlignment = Enum.TextXAlignment.Left
+	hudGui.TextColor3 = Color3.fromRGB(200, 200, 200)
+	hudGui.Text = "hsaim :: loaded"
+	hudGui.Size = UDim2.new(0, 300, 0, 18)
+	hudGui.Position = UDim2.new(0, 12, 1, -24)
+	hudGui.Parent = sg
 end
 
 ---------------------------------------------------------------------------
@@ -181,6 +239,13 @@ local function render(dt)
 		fovCircle.Radius = CONFIG.FOV
 		fovCircle.Visible = CONFIG.ShowFOV
 		fovCircle.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
+	elseif fovCircleGui then
+		fovCircleGui.Position = UDim2.fromOffset(ref.X, ref.Y)
+		fovCircleGui.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
+		fovCircleGui.Visible = CONFIG.ShowFOV
+		if fovStroke then
+			fovStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
+		end
 	end
 
 	if targetPos then
@@ -195,11 +260,19 @@ local function render(dt)
 		end
 	end
 
-	if hud then
-		hud.Visible = CONFIG.ShowHUD
-		hud.Text = string.format("hsaim :: %s :: %s", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
-		hud.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
-		hud.Position = Vector2.new(12, cam.ViewportSize.Y - 24)
+	if hud or hudGui then
+		local status = string.format("hsaim :: %s :: %s", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
+		local col = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
+		if hud then
+			hud.Visible = CONFIG.ShowHUD
+			hud.Text = status
+			hud.Color = col
+			hud.Position = Vector2.new(12, cam.ViewportSize.Y - 24)
+		elseif hudGui then
+			hudGui.Visible = CONFIG.ShowHUD
+			hudGui.Text = status
+			hudGui.TextColor3 = col
+		end
 	end
 end
 
@@ -461,19 +534,31 @@ local function buildMenu()
 
 		local track = make("Frame", {
 			Position = UDim2.new(0, 4, 0, 30),
-			Size = UDim2.new(1, -8, 0, 3),
+			Size = UDim2.new(1, -8, 0, 4),
 			BackgroundColor3 = OFF,
 			BorderSizePixel = 0,
 		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 2) }, track)
 		local fill = make("Frame", {
 			Size = UDim2.new(0, 0, 1, 0),
 			BackgroundColor3 = ACCENT,
 			BorderSizePixel = 0,
 		}, track)
+		make("UICorner", { CornerRadius = UDim.new(0, 2) }, fill)
+		local knob = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(10, 10),
+			Position = UDim2.new(0, 0, 0.5, 0),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, track)
+		make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
 		local hit = make("Frame", {
-			Position = UDim2.new(0, 0, 0, -6),
-			Size = UDim2.new(1, 0, 0, 15),
+			Size = UDim2.new(1, 0, 1, 0),
 			BackgroundTransparency = 1,
+			Active = true,
+			ZIndex = 5,
 		}, row)
 
 		local function apply(v)
@@ -481,6 +566,7 @@ local function buildMenu()
 			value.Text = fmt(v)
 			local a = (v - min) / (max - min)
 			fill.Size = UDim2.new(a, 0, 1, 0)
+			knob.Position = UDim2.new(a, 0, 0.5, 0)
 		end
 
 		local function fromX(x)
@@ -493,19 +579,29 @@ local function buildMenu()
 		end
 
 		local dragging = false
+		local function press(x)
+			dragging = true
+			fromX(x)
+		end
 		hit.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				dragging = true
-				fromX(UserInputService:GetMouseLocation().X)
+				press(UserInputService:GetMouseLocation().X)
+			elseif input.UserInputType == Enum.UserInputType.Touch then
+				press(input.Position.X)
 			end
 		end)
 		table.insert(menuConns, UserInputService.InputChanged:Connect(function(input)
-			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			if not dragging then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseMovement then
 				fromX(UserInputService:GetMouseLocation().X)
+			elseif input.UserInputType == Enum.UserInputType.Touch then
+				fromX(input.Position.X)
 			end
 		end))
 		table.insert(menuConns, UserInputService.InputEnded:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				dragging = false
 			end
 		end))
@@ -648,6 +744,13 @@ unload = function()
 		menuSG:Destroy()
 		menuSG = nil
 		menuMain = nil
+	end
+	if fallbackGui then
+		fallbackGui:Destroy()
+		fallbackGui = nil
+		fovCircleGui = nil
+		fovStroke = nil
+		hudGui = nil
 	end
 
 	print("[hsaim] unloaded")
