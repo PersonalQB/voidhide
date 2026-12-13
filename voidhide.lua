@@ -141,6 +141,21 @@ local function markDirty()
 	configDirty = true
 end
 
+-- remote-call log, rendered in the menu and copyable. capped so a
+-- chatty game cannot grow it without bound.
+local debugLines = {}
+local function logDebug(msg)
+	if #debugLines >= 200 then
+		table.remove(debugLines, 1)
+	end
+	debugLines[#debugLines + 1] = msg
+	print(msg)
+end
+
+-- assigned by the silent aim block: installs or removes the mouse
+-- spoof hook so an idle feature costs nothing
+local setSilentActive = function() end
+
 local function loadConfig()
 	if type(readfile) ~= "function" then return false end
 	if type(isfile) == "function" then
@@ -1394,7 +1409,43 @@ makeSlider(pageAim, 104, "FOV",        1,   180, state.AimFov,     formatDegrees
 makeSlider(pageAim, 148, "Smooth",     1,   20,  state.AimSmooth,  formatSmooth,  function(v) state.AimSmooth = v end)
 makeSlider(pageAim, 192, "Prediction", 0,   0.5, state.AimPredict, formatLead,    function(v) state.AimPredict = v end)
 
-makeMiniToggle(236, "Silent", "SilentOn", 10,  74, pageAim)
+-- silent toggle is custom because it also has to install/uninstall the
+-- mouse spoof hook; a plain state flip would leave the hook running
+local silentButton = Instance.new("TextButton")
+silentButton.Position = UDim2.fromOffset(10, 236)
+silentButton.Size = UDim2.fromOffset(74, 24)
+silentButton.BackgroundColor3 = COLORS.panel
+silentButton.BorderSizePixel = 0
+silentButton.Font = Enum.Font.GothamMedium
+silentButton.TextSize = 11
+silentButton.AutoButtonColor = false
+silentButton.TextColor3 = COLORS.text
+silentButton.Text = "Silent: OFF"
+silentButton.Parent = pageAim
+corner(silentButton, 6)
+outline(silentButton)
+
+local function refreshSilent()
+	if state.SilentOn then
+		silentButton.Text = "Silent: ON"
+		silentButton.BackgroundColor3 = COLORS.accent
+		silentButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		silentButton.Text = "Silent: OFF"
+		silentButton.BackgroundColor3 = COLORS.panel
+		silentButton.TextColor3 = COLORS.text
+	end
+end
+
+silentButton.MouseButton1Click:Connect(function()
+	state.SilentOn = not state.SilentOn
+	refreshSilent()
+	setSilentActive(state.SilentOn)
+	markDirty()
+end)
+
+refreshSilent()
+
 makeMiniToggle(236, "Wall",   "AimWall",  90,  74, pageAim)
 makeMiniToggle(236, "Team",   "AimTeam",  170, 74, pageAim)
 
@@ -1425,7 +1476,199 @@ aimInfo.TextColor3 = COLORS.dim
 aimInfo.Text = "Aimbot drives the camera, so anything aimed with the mouse ray follows it. Silent rewrites target arguments on FireServer/InvokeServer and spoofs Mouse.Hit/UnitRay, so the shot lands without moving your view. Focus Auto picks whoever is closest to the crosshair."
 aimInfo.Parent = pageAim
 
-makeMiniToggle(366, "Silent Debug", "SilentDebug", 10, 240, pageAim)
+local debugButton = Instance.new("TextButton")
+debugButton.Position = UDim2.fromOffset(10, 366)
+debugButton.Size = UDim2.new(1, -20, 0, 24)
+debugButton.BackgroundColor3 = COLORS.panel
+debugButton.BorderSizePixel = 0
+debugButton.Font = Enum.Font.GothamMedium
+debugButton.TextSize = 11
+debugButton.AutoButtonColor = false
+debugButton.TextColor3 = COLORS.text
+debugButton.Text = "Silent Debug: OFF"
+debugButton.Parent = pageAim
+corner(debugButton, 6)
+outline(debugButton)
+
+-- log panel lives outside the menu so it never fights the 448px height
+local logPanel = Instance.new("Frame")
+logPanel.Name = "VoidHideLog"
+logPanel.Position = UDim2.fromOffset(320, 120)
+logPanel.Size = UDim2.fromOffset(340, 260)
+logPanel.BackgroundColor3 = COLORS.bg
+logPanel.BackgroundTransparency = 0.03
+logPanel.BorderSizePixel = 0
+logPanel.Active = true
+logPanel.Visible = false
+logPanel.Parent = gui
+corner(logPanel, 8)
+local logStroke = outline(logPanel)
+
+local logTitle = Instance.new("TextLabel")
+logTitle.Position = UDim2.fromOffset(10, 6)
+logTitle.Size = UDim2.fromOffset(120, 18)
+logTitle.BackgroundTransparency = 1
+logTitle.Font = Enum.Font.GothamBold
+logTitle.TextSize = 11
+logTitle.TextXAlignment = Enum.TextXAlignment.Left
+logTitle.TextColor3 = COLORS.dim
+logTitle.Text = "REMOTE LOG"
+logTitle.Parent = logPanel
+
+local copyButton = Instance.new("TextButton")
+copyButton.Position = UDim2.new(1, -104, 0, 5)
+copyButton.Size = UDim2.fromOffset(48, 20)
+copyButton.BackgroundColor3 = COLORS.panel
+copyButton.BorderSizePixel = 0
+copyButton.Font = Enum.Font.GothamMedium
+copyButton.TextSize = 10
+copyButton.AutoButtonColor = false
+copyButton.TextColor3 = COLORS.text
+copyButton.Text = "Copy"
+copyButton.Parent = logPanel
+corner(copyButton, 4)
+outline(copyButton)
+
+local clearButton = Instance.new("TextButton")
+clearButton.Position = UDim2.new(1, -52, 0, 5)
+clearButton.Size = UDim2.fromOffset(44, 20)
+clearButton.BackgroundColor3 = COLORS.panel
+clearButton.BorderSizePixel = 0
+clearButton.Font = Enum.Font.GothamMedium
+clearButton.TextSize = 10
+clearButton.AutoButtonColor = false
+clearButton.TextColor3 = COLORS.text
+clearButton.Text = "Clear"
+clearButton.Parent = logPanel
+corner(clearButton, 4)
+outline(clearButton)
+
+local logScroll = Instance.new("ScrollingFrame")
+logScroll.Position = UDim2.fromOffset(8, 30)
+logScroll.Size = UDim2.new(1, -16, 1, -38)
+logScroll.BackgroundColor3 = COLORS.panel
+logScroll.BackgroundTransparency = 0.35
+logScroll.BorderSizePixel = 0
+logScroll.ScrollBarThickness = 4
+logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+logScroll.Parent = logPanel
+corner(logScroll, 4)
+
+local logText = Instance.new("TextLabel")
+logText.Position = UDim2.fromOffset(6, 4)
+logText.Size = UDim2.new(1, -14, 0, 0)
+logText.AutomaticSize = Enum.AutomaticSize.Y
+logText.BackgroundTransparency = 1
+logText.Font = Enum.Font.Code
+logText.TextSize = 10
+logText.TextXAlignment = Enum.TextXAlignment.Left
+logText.TextYAlignment = Enum.TextYAlignment.Top
+logText.TextWrapped = true
+logText.TextColor3 = COLORS.text
+logText.Text = ""
+logText.Parent = logScroll
+
+local function logTextNow()
+	if #debugLines == 0 then
+		return "(nothing yet - fire a shot while Silent is ON)"
+	end
+	return table.concat(debugLines, "\n")
+end
+
+local lastLogText = nil
+task.spawn(function()
+	while gui.Parent do
+		if logPanel.Visible then
+			local text = logTextNow()
+			if text ~= lastLogText then
+				lastLogText = text
+				logText.Text = text
+				logScroll.CanvasSize = UDim2.new(0, 0, 0, logText.AbsoluteSize.Y + 12)
+				logScroll.CanvasPosition = Vector2.new(0, math.max(0, logText.AbsoluteSize.Y))
+			end
+		end
+		task.wait(0.2)
+	end
+end)
+
+copyButton.MouseButton1Click:Connect(function()
+	local text = logTextNow()
+	local copied = false
+	pcall(function()
+		if type(setclipboard) == "function" then
+			setclipboard(text)
+			copied = true
+		elseif type(toclipboard) == "function" then
+			toclipboard(text)
+			copied = true
+		end
+	end)
+	if copied then
+		copyButton.Text = "OK"
+		task.delay(0.8, function() copyButton.Text = "Copy" end)
+	else
+		copyButton.Text = "n/a"
+		task.delay(0.8, function() copyButton.Text = "Copy" end)
+	end
+end)
+
+clearButton.MouseButton1Click:Connect(function()
+	table.clear(debugLines)
+	lastLogText = nil
+	logText.Text = ""
+	logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+end)
+
+local function refreshDebug()
+	if state.SilentDebug then
+		debugButton.Text = "Silent Debug: ON"
+		debugButton.BackgroundColor3 = COLORS.accent
+		debugButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		debugButton.Text = "Silent Debug: OFF"
+		debugButton.BackgroundColor3 = COLORS.panel
+		debugButton.TextColor3 = COLORS.text
+	end
+	logPanel.Visible = state.SilentDebug
+end
+
+debugButton.MouseButton1Click:Connect(function()
+	state.SilentDebug = not state.SilentDebug
+	refreshDebug()
+	markDirty()
+end)
+
+refreshDebug()
+
+-- drag the log panel by its title bar
+local logDragging = false
+local logDragOffset = Vector2.zero
+
+logPanel.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		logDragging = true
+		logDragOffset = Vector2.new(input.Position.X, input.Position.Y) - logPanel.AbsolutePosition
+	end
+end)
+
+UIS.InputChanged:Connect(function(input)
+	if not logDragging then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+		logPanel.Position = UDim2.fromOffset(
+			input.Position.X - logDragOffset.X,
+			input.Position.Y - logDragOffset.Y
+		)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		logDragging = false
+	end
+end)
 
 local AIM_PARTS = { "Head", "Torso", "Root" }
 
@@ -1915,12 +2158,24 @@ local function pickAim(fovDeg)
 	return best
 end
 
--- silent aim does not care where you look, only how close they are
+-- silent aim does not care where you look, only how close they are.
+-- cached for 50ms: games read Mouse.Hit every frame, and a raycast
+-- per property read is what made the menu feel dead.
+local silentCache, silentCacheAt = nil, 0
+
 local function pickSilent()
+	local now = os.clock()
+	if silentCache and silentCache.Parent and now - silentCacheAt < 0.05 then
+		return silentCache
+	end
+
 	local focus = state.AimTarget
 	if focus and focus.Parent then
 		local part = aimPartOf(focus)
-		if part and visible(part) then return part end
+		if part and visible(part) then
+			silentCache, silentCacheAt = part, now
+			return part
+		end
 		return nil
 	end
 
@@ -1937,6 +2192,7 @@ local function pickSilent()
 			end
 		end
 	end
+	silentCache, silentCacheAt = best, now
 	return best
 end
 
@@ -2034,10 +2290,24 @@ do
 
 		local debugCount = 0
 
+		local function describe(v)
+			local t = typeof(v)
+			if t == "Instance" then
+				return v.ClassName .. (v.Name ~= "" and (" '" .. v.Name .. "'") or "")
+			elseif t == "Vector3" then
+				return string.format("Vector3(%.0f, %.0f, %.0f)", v.X, v.Y, v.Z)
+			elseif t == "CFrame" then
+				return string.format("CFrame(%.0f, %.0f, %.0f)", v.X, v.Y, v.Z)
+			end
+			return t
+		end
+
 		mt.__namecall = newcclosure(function(self, ...)
 			local method = getnamecallmethod()
-			if not state.SilentOn
-				or (method ~= "FireServer" and method ~= "InvokeServer" and method ~= "Fire") then
+			if method ~= "FireServer" and method ~= "InvokeServer" and method ~= "Fire" then
+				return oldNamecall(self, ...)
+			end
+			if not (state.SilentOn or state.SilentDebug) then
 				return oldNamecall(self, ...)
 			end
 
@@ -2050,14 +2320,18 @@ do
 
 			local args = table.pack(...)
 
-			if state.SilentDebug and debugCount < 40 then
+			if state.SilentDebug and debugCount < 200 then
 				debugCount = debugCount + 1
 				local sig = {}
 				for i = 1, args.n do
-					sig[i] = typeof(args[i])
+					sig[i] = describe(args[i])
 				end
-				print(string.format("[VoidHide] %s:%s(%s)",
+				logDebug(string.format("%s:%s(%s)",
 					tostring(self.Name), method, table.concat(sig, ", ")))
+			end
+
+			if not state.SilentOn then
+				return oldNamecall(self, table.unpack(args, 1, args.n))
 			end
 
 			local okCall, target = pcall(pickSilent)
@@ -2077,28 +2351,40 @@ do
 		-- second half of silent aim: games that build their own ray from
 		-- Mouse.Hit / Mouse.Target / Mouse.UnitRay never send a target at
 		-- all, they send a direction. spoof the mouse, not the remote.
+		-- the hook is only in the metatable while the feature is on:
+		-- a permanent __index hook makes the whole game index through Lua
 		local mouseObj = player:GetMouse()
 		local oldIndex = mt.__index
-		if oldIndex then
-			mt.__index = newcclosure(function(self, key)
-				if self == mouseObj and state.SilentOn
-					and (key == "Hit" or key == "Target" or key == "UnitRay") then
-					local ok, target = pcall(pickSilent)
-					if ok and target and camera then
-						local origin = camera.CFrame.Position
-						local delta  = target.Position - origin
-						if delta.Magnitude > 0.001 then
-							if key == "Hit" then
-								return CFrame.lookAt(target.Position, target.Position + delta.Unit)
-							elseif key == "Target" then
-								return target
-							else
-								return Ray.new(origin, delta.Unit)
-							end
+		local mouseHooked = false
+
+		local mouseSpoof = newcclosure(function(self, key)
+			if self == mouseObj
+				and (key == "Hit" or key == "Target" or key == "UnitRay") then
+				local ok, target = pcall(pickSilent)
+				if ok and target and camera then
+					local origin = camera.CFrame.Position
+					local delta  = target.Position - origin
+					if delta.Magnitude > 0.001 then
+						if key == "Hit" then
+							return CFrame.lookAt(target.Position, target.Position + delta.Unit)
+						elseif key == "Target" then
+							return target
+						else
+							return Ray.new(origin, delta.Unit)
 						end
 					end
 				end
-				return oldIndex(self, key)
+			end
+			return oldIndex(self, key)
+		end)
+
+		setSilentActive = function(on)
+			if not oldIndex or on == mouseHooked then return end
+			pcall(function()
+				setreadonly(mt, false)
+				mt.__index = on and mouseSpoof or oldIndex
+				setreadonly(mt, true)
+				mouseHooked = on and true or false
 			end)
 		end
 
@@ -2111,6 +2397,9 @@ do
 		state.SilentOn = false
 		markDirty()
 		warn("[VoidHide] silent aim unavailable in this executor")
+	else
+		-- config may have loaded Silent ON
+		pcall(setSilentActive, state.SilentOn)
 	end
 end
 

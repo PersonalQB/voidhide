@@ -1,3 +1,4 @@
 *.log
 .vscode/
-VoidHide_config.jsonAGENTS.md
+VoidHide_config.json
+AGENTS.md
