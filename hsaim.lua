@@ -18,7 +18,7 @@ local CONFIG = {
 	AimButton = Enum.UserInputType.MouseButton2, -- Enum.UserInputType or Enum.KeyCode
 	AimMode = "Hold", -- "Hold" or "Toggle"
 	FOV = 140, -- pixels
-	FOVMode = "Cursor", -- "Cursor" or "Center"
+	FOVMode = "Auto", -- "Auto", "Cursor" or "Center"
 	Smoothness = 14, -- higher = snappier, lower = softer
 	Prediction = 0.10, -- seconds of target velocity to lead with
 	MaxDistance = 1500, -- studs
@@ -109,8 +109,24 @@ local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
 
-local function referencePoint(cam)
+local function isCenterMode()
 	if CONFIG.FOVMode == "Center" then
+		return true
+	elseif CONFIG.FOVMode == "Cursor" then
+		return false
+	end
+	-- Auto: games lock / hide the mouse when a weapon is out, crosshair goes to screen center
+	if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+		return true
+	end
+	if not UserInputService.MouseIconEnabled then
+		return true
+	end
+	return false
+end
+
+local function referencePoint(cam, centerMode)
+	if centerMode then
 		local vp = cam.ViewportSize
 		return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 	end
@@ -341,7 +357,8 @@ local function render(dt)
 	table.insert(filterList, Workspace.CurrentCamera)
 	rayParams.FilterDescendantsInstances = filterList
 
-	local ref = referencePoint(cam)
+	local centerMode = isCenterMode()
+	local ref = referencePoint(cam, centerMode)
 	local targetPart, targetPos
 	if aiming then
 		targetPart, targetPos = getTarget(cam, ref)
@@ -370,7 +387,7 @@ local function render(dt)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
-		hudGui.Text = string.format("hsaim :: %s :: %s", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
+		hudGui.Text = string.format("hsaim :: %s :: %s :: %s", centerMode and "center" or "cursor", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
 		hudGui.TextColor3 = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
 	end
 
@@ -592,6 +609,42 @@ local function buildMenu()
 		end)
 	end
 
+	local function addFovMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "FOV Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.FOVMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			if CONFIG.FOVMode == "Auto" then
+				CONFIG.FOVMode = "Cursor"
+			elseif CONFIG.FOVMode == "Cursor" then
+				CONFIG.FOVMode = "Center"
+			else
+				CONFIG.FOVMode = "Auto"
+			end
+			btn.Text = CONFIG.FOVMode
+		end)
+	end
+
 	local function addToggle(name, key)
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
 		make("TextLabel", {
@@ -804,6 +857,7 @@ local function buildMenu()
 	end))
 
 	addAimMode()
+	addFovMode()
 	addToggle("Wall Check", "WallCheck")
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
