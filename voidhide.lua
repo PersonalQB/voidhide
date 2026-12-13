@@ -186,6 +186,9 @@ local setSilentActive = function() end
 -- assigned by the aim runtime once the camera handle exists
 local setCamLock = function() end
 
+-- assigned by the camera button once its label exists
+local refreshCamFromState = function() end
+
 local function loadConfig()
 	if type(readfile) ~= "function" then return false end
 	if type(isfile) == "function" then
@@ -1047,6 +1050,13 @@ local function setEnabled(on)
 
 	state.Enabled = on
 
+	-- camera follows the feature: parked while jittering, released
+	-- the moment it goes off. park before the first teleport so the
+	-- frozen spot is where you were standing, not the drop point.
+	state.CamLock = on
+	setCamLock(on)
+	refreshCamFromState()
+
 	if root and root.Parent and humanoid then
 		if on then
 			savedCFrame = root.CFrame       -- remember ground before jitter
@@ -1232,6 +1242,8 @@ camButton.MouseButton1Click:Connect(function()
 	refreshCamLock()
 	markDirty()
 end)
+
+refreshCamFromState = refreshCamLock
 
 refreshCamLock()
 
@@ -2206,9 +2218,13 @@ RunService:BindToRenderStep("VoidHideCamPark",
 		camera.CFrame = CFrame.new(camFrozenPos) * camera.CFrame.Rotation
 	end)
 
+-- camera tracks the feature state on load instead of its own flag:
+-- jittering park, standing follow
+state.CamLock = state.Enabled
 if state.CamLock then
 	pcall(setCamLock, true)
 end
+refreshCamFromState()
 
 -- last-resort unstick: if the camera ends up Scriptable while the
 -- feature is off (respawning under a parked camera, a game script
