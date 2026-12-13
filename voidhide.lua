@@ -16,6 +16,10 @@
 	                extrapolates in the wrong direction too.
 	  Feature OFF : restores the last grounded position, unanchors,
 	                and returns the humanoid to normal behavior.
+	  Camera Park : stops the camera following the character. the
+	                view stays where it was when you flipped it;
+	                rotation still works. Flipping it off hands the
+	                camera back to the game.
 
 	Rage tab
 	  Rage ON     : every frame pins the character to the selected
@@ -65,6 +69,7 @@ local state = {
 	PinRate       = 0.03,   -- seconds between jitter ticks
 	Keybind       = Enum.KeyCode.V,   -- toggle key
 	VelocityNoise = false,  -- replicate random velocity too
+	CamLock       = false,  -- camera stays at the spot it froze on
 	RageOn        = false,  -- rage mode on/off
 	RageRadius    = 6,      -- orbit radius around target
 	RageTarget    = nil,    -- Player
@@ -114,6 +119,7 @@ local CONFIG_KEYS = {
 	{ "Depth",         "number", 0, 10000 },
 	{ "PinRate",       "number", 0.01, 1.0 },
 	{ "VelocityNoise", "boolean" },
+	{ "CamLock",       "boolean" },
 	{ "RageRadius",    "number", 0, 20 },
 	{ "RageContact",   "boolean" },
 	{ "RageSpread",    "number", 0, 3 },
@@ -176,6 +182,9 @@ end
 -- assigned by the silent aim block: installs or removes the mouse
 -- spoof hook so an idle feature costs nothing
 local setSilentActive = function() end
+
+-- assigned by the aim runtime once the camera handle exists
+local setCamLock = function() end
 
 local function loadConfig()
 	if type(readfile) ~= "function" then return false end
@@ -1187,6 +1196,46 @@ end)
 refreshVertical()
 
 -- ============================================================
+-- camera lock (main tab)
+-- the camera stops following the character and stays parked on
+-- the spot it was at when you flipped this, so jittering 5M studs
+-- away does not drag your view with it
+-- ============================================================
+local camButton = Instance.new("TextButton")
+camButton.Position = UDim2.fromOffset(10, 346)
+camButton.Size = UDim2.new(1, -20, 0, 24)
+camButton.BackgroundColor3 = COLORS.panel
+camButton.BorderSizePixel = 0
+camButton.Font = Enum.Font.GothamMedium
+camButton.TextSize = 12
+camButton.AutoButtonColor = false
+camButton.Text = "Camera: Follow"
+camButton.Parent = pageMain
+corner(camButton, 6)
+outline(camButton)
+
+local function refreshCamLock()
+	if state.CamLock then
+		camButton.Text = "Camera: Parked"
+		camButton.BackgroundColor3 = COLORS.accent
+		camButton.TextColor3 = Color3.fromRGB(12, 18, 28)
+	else
+		camButton.Text = "Camera: Follow"
+		camButton.BackgroundColor3 = COLORS.panel
+		camButton.TextColor3 = COLORS.text
+	end
+end
+
+camButton.MouseButton1Click:Connect(function()
+	state.CamLock = not state.CamLock
+	setCamLock(state.CamLock)
+	refreshCamLock()
+	markDirty()
+end)
+
+refreshCamLock()
+
+-- ============================================================
 -- rage tab
 -- ============================================================
 local rageButton
@@ -2096,6 +2145,48 @@ local camera = workspace.CurrentCamera
 workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 	camera = workspace.CurrentCamera
 end)
+
+-- ============================================================
+-- camera park
+-- BindToRenderStep at Camera priority + 1 runs after the game's own
+-- camera update, so nothing snaps the view back to the character.
+-- position is frozen, rotation stays live: you can still look around.
+-- ============================================================
+local camFrozenPos  = nil
+local camPrevType   = nil
+local camPrevSubject = nil
+
+setCamLock = function(on)
+	if not camera then return end
+	if on then
+		camFrozenPos   = camera.CFrame.Position
+		camPrevType    = camera.CameraType
+		camPrevSubject = camera.CameraSubject
+		camera.CameraType = Enum.CameraType.Scriptable
+	else
+		camFrozenPos = nil
+		pcall(function()
+			camera.CameraType = camPrevType or Enum.CameraType.Custom
+			if camPrevSubject then
+				camera.CameraSubject = camPrevSubject
+			end
+		end)
+	end
+end
+
+RunService:BindToRenderStep("VoidHideCamPark",
+	Enum.RenderPriority.Camera.Value + 1, function()
+		if not state.CamLock or not camera or not camFrozenPos then return end
+		if camera.CameraType ~= Enum.CameraType.Scriptable then
+			camera.CameraType = Enum.CameraType.Scriptable
+		end
+		-- keep the yaw/pitch whatever wants to drive it, freeze only xyz
+		camera.CFrame = CFrame.new(camFrozenPos) * camera.CFrame.Rotation
+	end)
+
+if state.CamLock then
+	pcall(setCamLock, true)
+end
 
 local PART_NAMES = {
 	Head  = { "Head" },
