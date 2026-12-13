@@ -1050,13 +1050,6 @@ local function setEnabled(on)
 
 	state.Enabled = on
 
-	-- camera follows the feature: parked while jittering, released
-	-- the moment it goes off. park before the first teleport so the
-	-- frozen spot is where you were standing, not the drop point.
-	state.CamLock = on
-	setCamLock(on)
-	refreshCamFromState()
-
 	if root and root.Parent and humanoid then
 		if on then
 			savedCFrame = root.CFrame       -- remember ground before jitter
@@ -2218,9 +2211,8 @@ RunService:BindToRenderStep("VoidHideCamPark",
 		camera.CFrame = CFrame.new(camFrozenPos) * camera.CFrame.Rotation
 	end)
 
--- camera tracks the feature state on load instead of its own flag:
--- jittering park, standing follow
-state.CamLock = state.Enabled
+-- camera is independent of the feature on purpose: park is a choice,
+-- not a side effect. saved flag decides what a reload does.
 if state.CamLock then
 	pcall(setCamLock, true)
 end
