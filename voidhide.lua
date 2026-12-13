@@ -89,6 +89,7 @@ local state = {
 	AimPredict    = 0.1,    -- seconds of velocity lead
 	AimWall       = true,   -- skip targets behind geometry
 	AimTeam       = true,   -- skip teammates
+	SilentVec     = false,  -- also rewrite CFrame/Vector3 args (movement remotes)
 	SilentDebug   = false,  -- print every remote call and its arguments
 }
 
@@ -130,6 +131,7 @@ local CONFIG_KEYS = {
 	{ "AimPredict",    "number", 0, 0.5 },
 	{ "AimWall",       "boolean" },
 	{ "AimTeam",       "boolean" },
+	{ "SilentVec",     "boolean" },
 	{ "SilentDebug",   "boolean" },
 }
 
@@ -142,13 +144,32 @@ local function markDirty()
 end
 
 -- remote-call log, rendered in the menu and copyable. capped so a
--- chatty game cannot grow it without bound.
+-- chatty game cannot grow it without bound; identical consecutive
+-- lines collapse to (xN) so a 60hz movement remote cannot flood it
 local debugLines = {}
+local lastDebugMsg, lastDebugCount, lastDebugIndex = nil, 0, 0
+
+local function resetLog()
+	table.clear(debugLines)
+	lastDebugMsg, lastDebugCount, lastDebugIndex = nil, 0, 0
+end
+
 local function logDebug(msg)
+	if msg == lastDebugMsg then
+		lastDebugCount = lastDebugCount + 1
+		if lastDebugIndex > 0 then
+			debugLines[lastDebugIndex] = string.format("%s  (x%d)", msg, lastDebugCount)
+		end
+		return
+	end
+
+	lastDebugMsg, lastDebugCount = msg, 1
 	if #debugLines >= 200 then
 		table.remove(debugLines, 1)
+		lastDebugIndex = lastDebugIndex - 1
 	end
 	debugLines[#debugLines + 1] = msg
+	lastDebugIndex = #debugLines
 	print(msg)
 end
 
@@ -1451,7 +1472,7 @@ makeMiniToggle(236, "Team",   "AimTeam",  170, 74, pageAim)
 
 aimPartButton = Instance.new("TextButton")
 aimPartButton.Position = UDim2.fromOffset(10, 264)
-aimPartButton.Size = UDim2.new(1, -20, 0, 24)
+aimPartButton.Size = UDim2.fromOffset(150, 24)
 aimPartButton.BackgroundColor3 = COLORS.panel
 aimPartButton.BorderSizePixel = 0
 aimPartButton.Font = Enum.Font.GothamMedium
@@ -1462,6 +1483,11 @@ aimPartButton.Text = "Aim Part: Head"
 aimPartButton.Parent = pageAim
 corner(aimPartButton, 6)
 outline(aimPartButton)
+
+-- CFrame/Vector3 rewriting is off by default: position-sync remotes
+-- send your own CFrame 60 times a second, and swapping that teleports
+-- you server-side. only enable it on games that send shot directions.
+makeMiniToggle(264, "Vec", "SilentVec", 170, 74, pageAim)
 
 local aimInfo = Instance.new("TextLabel")
 aimInfo.Position = UDim2.fromOffset(10, 300)
@@ -1613,7 +1639,7 @@ copyButton.MouseButton1Click:Connect(function()
 end)
 
 clearButton.MouseButton1Click:Connect(function()
-	table.clear(debugLines)
+	resetLog()
 	lastLogText = nil
 	logText.Text = ""
 	logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -2271,11 +2297,11 @@ do
 					end
 				end
 			elseif tv == "CFrame" then
-				if enemyNear(v.Position, 24) then
+				if state.SilentVec and enemyNear(v.Position, 24) then
 					return CFrame.new(target.Position) * (v - v.Position)
 				end
 			elseif tv == "Vector3" then
-				if enemyNear(v, 24) then
+				if state.SilentVec and enemyNear(v, 24) then
 					return target.Position
 				end
 			elseif type(v) == "table" then
