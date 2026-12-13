@@ -24,6 +24,7 @@ local CONFIG = {
 	MaxDistance = 1500, -- studs
 	TeamCheck = false,
 	WallCheck = true,
+	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- falls back to HumanoidRootPart
 	Sticky = true, -- keep the locked target until it leaves the ring
 	ESP = true, -- chams + name/health tags
@@ -167,7 +168,11 @@ local function resolve(plr, cam, fov, ref)
 	if CONFIG.WallCheck then
 		local hit = Workspace:Raycast(origin, delta, rayParams)
 		if hit and not hit.Instance:IsDescendantOf(char) then
-			return nil
+			local hitDist = (hit.Position - origin).Magnitude
+			-- own weapon / first person viewmodel sits right in front of the camera
+			if hitDist >= CONFIG.IgnoreNear then
+				return nil
+			end
 		end
 	end
 
@@ -328,7 +333,12 @@ local function render(dt)
 		return
 	end
 
-	filterList[1] = LocalPlayer.Character
+	filterList = {}
+	local myChar = LocalPlayer.Character
+	if myChar then
+		table.insert(filterList, myChar)
+	end
+	table.insert(filterList, Workspace.CurrentCamera)
 	rayParams.FilterDescendantsInstances = filterList
 
 	local ref = referencePoint(cam)
@@ -810,6 +820,9 @@ local function buildMenu()
 	end)
 	addSlider("Prediction", 0, 0.4, 0.01, "Prediction", function(v)
 		return string.format("%.2f s", v)
+	end)
+	addSlider("Near Ignore", 0, 15, 1, "IgnoreNear", function(v)
+		return string.format("%d st", v)
 	end)
 end
 
