@@ -267,6 +267,7 @@ end
 
 local internalRef = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
+local hookState = { couldHook = false, namecall = false, mouse = false }
 
 local function realMouseLocation()
 	internalRef = true
@@ -1211,7 +1212,31 @@ local RENDER_BIND = "hsaim_render"
 local boundOK = false
 local renderConn
 
+-- F8 prints one block of state; paste it when aiming misbehaves
+local function dumpInfo()
+	local function has(name)
+		return type(_G[name]) == "function"
+	end
+	local cam = Workspace.CurrentCamera
+	local mouse = LocalPlayer:GetMouse()
+	print("[hsaim] ---------------- dump ----------------")
+	print("[hsaim] executor: hooks=", type(hookmetamethod), "rawmt=", type(getrawmetatable), "setreadonly=", type(setreadonly))
+	print("[hsaim] hooks live: namecall=", hookState.namecall, "mouse=", hookState.mouse, "canHook=", hookState.couldHook)
+	print("[hsaim] cursor api: mousemoverel=", has("mousemoverel"), "mousemoveabs=", has("mousemoveabs"), "fs=", fsOK)
+	print("[hsaim] mouse: behavior=", tostring(UserInputService.MouseBehavior), "icon=", tostring(UserInputService.MouseIconEnabled))
+	print("[hsaim] mouse real=", tostring(realMouseLocation()), "mouse.X/Y=", tostring(mouse.X), tostring(mouse.Y))
+	print("[hsaim] camera: type=", tostring(cam.CameraType), "fov=", tostring(cam.FieldOfView), "vp=", tostring(cam.ViewportSize))
+	print("[hsaim] state: aiming=", aiming, "target=", tostring(locked and locked.Name), "silentPos=", tostring(silentPos), "silentScreen=", tostring(silentScreen))
+	print("[hsaim] config: silent=", CONFIG.SilentAim, "visual=", CONFIG.VisualAim, "cursor=", CONFIG.MoveCursor, "fovMode=", CONFIG.FOVMode, "fov=", CONFIG.FOV)
+	print("[hsaim] ----------------------------------------")
+end
+getgenv().hsaim_dump = dumpInfo
+
 inputBeganConn = UserInputService.InputBegan:Connect(function(input, processed)
+	if input.KeyCode == Enum.KeyCode.F8 then
+		dumpInfo()
+		return
+	end
 	if input.KeyCode == CONFIG.MenuKey and not processed then
 		if menuSG then
 			menuSG.Enabled = not menuSG.Enabled
@@ -1252,6 +1277,7 @@ local restoreHooks = function() end
 
 do
 	local hasHook = type(hookmetamethod) == "function" or type(getrawmetatable) == "function"
+	hookState.couldHook = hasHook
 	if not hasHook then
 		warn("[hsaim] no metamethod hooking on this executor, silent aim unavailable")
 	else
@@ -1384,6 +1410,7 @@ do
 					namecallInstalled = true
 				end
 			end
+			hookState.namecall = namecallInstalled
 		end
 
 		-- property reads are the hot path, so the mouse hook only lives while silent aim is on
@@ -1397,6 +1424,7 @@ do
 					if ok and type(prev) == "function" then
 						savedIndex = prev
 						indexInstalled = true
+						hookState.mouse = true
 						return
 					end
 				end
@@ -1408,6 +1436,7 @@ do
 					end)
 					if ok then
 						indexInstalled = true
+						hookState.mouse = true
 					end
 				end
 			elseif not on and indexInstalled then
@@ -1419,6 +1448,7 @@ do
 					end)
 				end
 				indexInstalled = false
+				hookState.mouse = false
 			end
 		end
 
