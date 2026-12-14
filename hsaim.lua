@@ -27,7 +27,7 @@ local CONFIG = {
 	TeamCheck = false,
 	WallCheck = true,
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
-	AimPart = "Head", -- falls back to HumanoidRootPart
+	AimPart = "Head", -- "Head", "Body" or "Random" (per target)
 	Sticky = true, -- keep the locked target until it leaves the ring
 	SilentAim = true, -- spoof the aim direction, server sees the target
 	VisualAim = true, -- move the real camera onto the target
@@ -225,6 +225,9 @@ if fsOK then
 		if CONFIG.TargetMode ~= "Screen" and CONFIG.TargetMode ~= "Distance" and CONFIG.TargetMode ~= "Health" then
 			CONFIG.TargetMode = "Screen"
 		end
+		if CONFIG.AimPart ~= "Head" and CONFIG.AimPart ~= "Body" and CONFIG.AimPart ~= "Random" then
+			CONFIG.AimPart = "Head"
+		end
 		return loaded
 	end
 else
@@ -374,6 +377,47 @@ local function referencePoint(cam, centerMode)
 	return realMouseLocation()
 end
 
+-- Aim point selection: Head only, Body only, or a per-target random roll that is
+-- held for the whole engagement so the reticle does not jump between the two.
+local randomPart = setmetatable({}, { __mode = "k" })
+local lastPartMode = nil
+
+local function bodyPart(char)
+	local p = char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("LowerTorso")
+		or char:FindFirstChild("HumanoidRootPart")
+	if p and p:IsA("BasePart") then
+		return p
+	end
+	return nil
+end
+
+local function headPart(char)
+	local p = char:FindFirstChild("Head")
+	if p and p:IsA("BasePart") then
+		return p
+	end
+	return nil
+end
+
+local function rollPart(char, plr, mode)
+	if mode == "Head" then
+		return headPart(char) or bodyPart(char)
+	elseif mode == "Body" then
+		return bodyPart(char) or headPart(char)
+	end
+	local choice = randomPart[plr]
+	if not choice then
+		choice = math.random(2) == 1 and "Head" or "Body"
+		randomPart[plr] = choice
+	end
+	if choice == "Head" then
+		return headPart(char) or bodyPart(char)
+	end
+	return bodyPart(char) or headPart(char)
+end
+
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
@@ -391,10 +435,7 @@ local function resolve(plr, cam, fov, ref)
 		return nil
 	end
 
-	local part = char:FindFirstChild(CONFIG.AimPart)
-	if not (part and part:IsA("BasePart")) then
-		part = char:FindFirstChild("HumanoidRootPart")
-	end
+	local part = rollPart(char, plr, CONFIG.AimPart)
 	if not (part and part:IsA("BasePart")) then
 		return nil
 	end
@@ -483,6 +524,15 @@ local function getTarget(cam, ref)
 		end
 	end
 
+	-- new engagement, new roll: the random pick is per target, not per frame
+	if bestPlr and bestPlr ~= locked then
+		randomPart[bestPlr] = nil
+	end
+	if not bestPlr then
+		for k in pairs(randomPart) do
+			randomPart[k] = nil
+		end
+	end
 	locked = bestPlr
 	return bestPart, bestPos
 end
@@ -861,10 +911,11 @@ local function render(dt)
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
 		hudGui.Text = string.format(
-			"hsaim :: %s :: %s :: %s%s%s",
+			"hsaim :: %s :: %s :: %s :: %s%s%s",
 			centerMode and "center" or "cursor",
 			aiming and "aim" or "idle",
 			targetPart and "lock" or "sweep",
+			string.lower(CONFIG.AimPart),
 			mouseDriven and " :: mouse" or "",
 			CONFIG.SilentAim and " :: silent" or ""
 		)
@@ -1164,6 +1215,43 @@ local function buildMenu()
 		end)
 	end
 
+	local function addAimPart()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Aim Part",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.AimPart,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			if CONFIG.AimPart == "Head" then
+				CONFIG.AimPart = "Body"
+			elseif CONFIG.AimPart == "Body" then
+				CONFIG.AimPart = "Random"
+			else
+				CONFIG.AimPart = "Head"
+			end
+			btn.Text = CONFIG.AimPart
+			scheduleSave()
+		end)
+	end
+
 	local function addToggle(name, key, onChange)
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
 		make("TextLabel", {
@@ -1384,6 +1472,7 @@ local function buildMenu()
 	addAimMode()
 	addFovMode()
 	addTargetMode()
+	addAimPart()
 	addToggle("Wall Check", "WallCheck")
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
@@ -1529,7 +1618,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " fov=", tostring(CONFIG.FOV))
+	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -2147,4 +2236,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v17 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v18 loaded - aim, aim part head/body/random, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
