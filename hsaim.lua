@@ -1405,12 +1405,22 @@ local function buildMenu()
 	end
 
 	addButton("Reload (fetch latest)", Color3.fromRGB(36, 84, 56), function(btn)
-		btn.Text = "reloading..."
-		if type(getgenv().hsaim_reload) == "function" then
-			task.spawn(getgenv().hsaim_reload)
-		else
-			btn.Text = "Reload (fetch latest)"
+		if type(getgenv().hsaim_reload) ~= "function" then
+			return
 		end
+		btn.Text = "fetching..."
+		task.spawn(function()
+			local status = getgenv().hsaim_reload()
+			-- only reached when nothing was unloaded: say why and stay usable
+			if status and status ~= "ok" and status ~= "busy" then
+				btn.Text = "reload failed: " .. status
+				task.delay(2.5, function()
+					if btn and btn.Parent then
+						btn.Text = "Reload (fetch latest)"
+					end
+				end)
+			end
+		end)
 	end)
 	addButton("Unload", Color3.fromRGB(104, 42, 42), function()
 		if type(getgenv().hsaim_unload) == "function" then
@@ -1976,33 +1986,104 @@ end
 
 getgenv().hsaim_unload = unload
 
--- pull the newest file and run it in this same session: unload first so the
--- guard and the hooks are free, then HttpGet with a unique query so the raw
--- CDN cannot hand back a cached older copy
+-- Pull the newest file and run it in this same session. Two rules learned the
+-- hard way on mobile: fetch BEFORE unloading (a dead fetch used to leave the
+-- game with no menu and no script), and try every HTTP entry point the
+-- executor might have, because game:HttpGet can simply never return.
 local SELF_URL = "https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua"
+
+local function pickRequest()
+	if type(request) == "function" then
+		return request
+	end
+	if type(http_request) == "function" then
+		return http_request
+	end
+	if type(syn) == "table" and syn and type(syn.request) == "function" then
+		return syn.request
+	end
+	if type(http) == "table" and http and type(http.request) == "function" then
+		return http.request
+	end
+	return nil
+end
+
+local function fetchSource(url)
+	local attempts = {
+		function()
+			return game:HttpGet(url, true)
+		end,
+		function()
+			return game:HttpGet(url)
+		end,
+	}
+	local req = pickRequest()
+	if req then
+		table.insert(attempts, function()
+			local r = req({ Url = url, Method = "GET" })
+			if type(r) == "table" then
+				return r.Body or r.body or r.ResponseBody
+			end
+			return r
+		end)
+	end
+	for _, fn in ipairs(attempts) do
+		local ok, src = pcall(fn)
+		if ok and type(src) == "string" and #src > 200 then
+			return src
+		end
+	end
+	return nil
+end
+
 getgenv().hsaim_reload = function(url)
 	url = url or SELF_URL
-	local stamp = tostring(os.time()) .. tostring(math.random(1000, 9999))
-	unload()
-	task.wait(0.2)
-	local ok, src = pcall(function()
-		return game:HttpGet(url .. "?t=" .. stamp, true)
-	end)
-	if not ok or type(src) ~= "string" or #src == 0 then
-		warn("[hsaim] reload failed: could not fetch " .. url)
-		return
+	if getgenv().hsaim_reloading then
+		return "busy"
 	end
+	getgenv().hsaim_reloading = true
+
+	local function stop()
+		getgenv().hsaim_reloading = nil
+	end
+
+	local stamp = tostring(os.time()) .. tostring(math.random(1000, 9999))
+	local fetchURL = url .. (url:find("?") and "&" or "?") .. "t=" .. stamp
+
+	local finished = false
+	task.delay(9, function()
+		if not finished then
+			warn("[hsaim] reload: fetch is hanging, paste the loadstring manually. nothing was unloaded.")
+			stop()
+		end
+	end)
+
+	local src = fetchSource(fetchURL)
+	finished = true
+	if not src then
+		warn("[hsaim] reload failed: could not fetch " .. url)
+		stop()
+		return "fetch failed"
+	end
+
 	local fn, err = loadstring(src)
 	if not fn then
 		warn("[hsaim] reload failed: " .. tostring(err))
-		return
+		stop()
+		return "bad source"
 	end
+
+	unload()
+	task.wait(0.1)
 	local ran = pcall(fn)
 	if not ran then
 		warn("[hsaim] reload failed while running")
-		return
+		stop()
+		return "run failed"
 	end
 	print("[hsaim] reloaded from " .. url)
+	stop()
+	return "ok"
 end
 getgenv().hsaim_url = SELF_URL
 
@@ -2041,4 +2122,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v15 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v16 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
