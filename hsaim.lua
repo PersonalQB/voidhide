@@ -591,6 +591,7 @@ local mStall = 0
 local mStuck = 0
 local mFov = nil
 local mCamType = nil
+local mAccX, mAccY = 0, 0 -- sub-pixel leftover, spent on later frames
 
 local function steerMouse(pos)
 	if not pos or type(mousemoverel) ~= "function" then
@@ -616,24 +617,40 @@ local function steerMouse(pos)
 		mFlips = 0
 		mStall = 0
 		mLastX, mLastY = 0, 0
+		mAccX, mAccY = 0, 0
 	end
 
 	local cur = realMouseLocation()
 	local ex = sp.X - cur.X
 	local ey = sp.Y - cur.Y
-	if math.abs(ex) < 3 and math.abs(ey) < 3 then
+
+	-- Tolerance in pixels, derived from how much of a stud one pixel is worth at
+	-- this range. Near: sub-pixel is plenty. Far: a pixel is half a metre, so the
+	-- controller has to chase fractions of a pixel instead of settling 3 px off.
+	local camPos = cam.CFrame.Position
+	local dist3d = (pos - camPos).Magnitude
+	local vp = cam.ViewportSize
+	local focal = (vp.Y * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5)
+	if focal < 1 then
+		focal = 1
+	end
+	local tolPx = math.max(0.35, math.atan(0.45 / math.max(dist3d, 1)) * focal)
+
+	if math.abs(ex) <= tolPx and math.abs(ey) <= tolPx then
 		mLastX, mLastY = 0, 0
 		mStall = 0
+		mFlips = 0
+		mAccX, mAccY = 0, 0
 		return true
 	end
 
 	local flipped = (mLastX ~= 0 and ex * mLastX < 0) or (mLastY ~= 0 and ey * mLastY < 0)
 	local shrinking = (math.abs(ex) + math.abs(ey)) < (math.abs(mLastX) + math.abs(mLastY))
 
-	if flipped then
+	if flipped and not shrinking then
 		mFlips = mFlips + 1
 		if mFlips >= 2 then
-			mouseGain = math.max(0.08, mouseGain * 0.6)
+			mouseGain = math.max(0.06, mouseGain * 0.6)
 			mFlips = 0
 		end
 	elseif shrinking then
@@ -662,16 +679,26 @@ local function steerMouse(pos)
 
 	mLastX, mLastY = ex, ey
 
-	local dx = ex * mouseGain
-	local dy = ey * mouseGain
-	local d = math.sqrt(dx * dx + dy * dy)
+	-- Whole pixels only: the pointer and every game reading it move in integers,
+	-- so a 0.4 px correction would be thrown away every frame and the aim would
+	-- park a couple of pixels off the head. At 200 studs two pixels is metres.
+	-- Accumulate the fraction across frames and spend it when it adds up.
+	local stepX = ex * mouseGain + mAccX
+	local stepY = ey * mouseGain + mAccY
+	local d = math.sqrt(stepX * stepX + stepY * stepY)
 	local maxStep = 90
 	if d > maxStep then
 		local k = maxStep / d
-		dx, dy = dx * k, dy * k
+		stepX, stepY = stepX * k, stepY * k
+		mAccX, mAccY = 0, 0
 	end
-	if math.abs(dx) >= 0.5 or math.abs(dy) >= 0.5 then
-		pcall(mousemoverel, dx, dy)
+
+	local ix = stepX >= 0 and math.floor(stepX + 0.5) or math.ceil(stepX - 0.5)
+	local iy = stepY >= 0 and math.floor(stepY + 0.5) or math.ceil(stepY - 0.5)
+	mAccX = stepX - ix
+	mAccY = stepY - iy
+	if ix ~= 0 or iy ~= 0 then
+		pcall(mousemoverel, ix, iy)
 	end
 	return true
 end
@@ -1940,4 +1967,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v13 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v14 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
