@@ -418,17 +418,42 @@ local function rollPart(char, plr, mode)
 	return bodyPart(char) or headPart(char)
 end
 
+-- Dead detection that survives custom health systems. A lot of games zero the
+-- Humanoid.Health for a frame on hit, or keep Health at 0 while a revive timer
+-- runs; treating that as death made the player permanently invisible to the
+-- scan. Trust the Dead state, and only fall back to Health when the state read
+-- itself failed.
+local function isDead(char, hum)
+	if not hum then
+		return false
+	end
+	local ok, state = pcall(function()
+		return hum:GetState()
+	end)
+	if ok and state == Enum.HumanoidStateType.Dead then
+		return true
+	end
+	if not ok and hum.Health <= 0 then
+		return true
+	end
+	-- no part to aim at and no health: the character is either gone or a corpse
+	if hum.Health <= 0 and not (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")) then
+		return true
+	end
+	return false
+end
+
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
 		return nil
 	end
 	local char = plr.Character
-	if not char then
+	if not char or not char.Parent then
 		return nil
 	end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum and hum.Health <= 0 then
+	if hum and isDead(char, hum) then
 		return nil
 	end
 	if CONFIG.TeamCheck and LocalPlayer.Team and plr.Team == LocalPlayer.Team then
@@ -436,14 +461,23 @@ local function resolve(plr, cam, fov, ref)
 	end
 
 	local part = rollPart(char, plr, CONFIG.AimPart)
-	if not (part and part:IsA("BasePart")) then
+	if not (part and part:IsA("BasePart") and part.Parent) then
 		return nil
 	end
 
 	local origin = cam.CFrame.Position
-	local pos = part.Position
-	local vel = part.AssemblyLinearVelocity
-	if CONFIG.Prediction > 0 and vel.Magnitude > 0.01 then
+	local okPos, pos = pcall(function()
+		return part.Position
+	end)
+	if not okPos or typeof(pos) ~= "Vector3" then
+		return nil
+	end
+
+	local vel
+	pcall(function()
+		vel = part.AssemblyLinearVelocity
+	end)
+	if CONFIG.Prediction > 0 and typeof(vel) == "Vector3" and vel.Magnitude > 0.01 then
 		pos = pos + vel * CONFIG.Prediction
 	end
 
@@ -465,9 +499,14 @@ local function resolve(plr, cam, fov, ref)
 
 	if CONFIG.WallCheck then
 		internalRay = true
-		local hit = Workspace:Raycast(origin, delta, rayParams)
+		local okRay, hit = pcall(function()
+			return Workspace:Raycast(origin, delta, rayParams)
+		end)
 		internalRay = false
-		if hit and not hit.Instance:IsDescendantOf(char) then
+		if not okRay then
+			hit = nil -- a failed ray must not blind the scan
+		end
+		if hit and hit.Instance and not hit.Instance:IsDescendantOf(char) then
 			local hitDist = (hit.Position - origin).Magnitude
 			-- own weapon / first person viewmodel sits right in front of the camera
 			if hitDist >= CONFIG.IgnoreNear then
@@ -497,8 +536,24 @@ local internalRay = false
 local setMouseHook = function() end -- installed later, no-op until then
 
 local function getTarget(cam, ref)
+	local function safeResolve(plr)
+		local ok, part, pos, dist = pcall(resolve, plr, cam, CONFIG.FOV, ref)
+		if not ok then
+			return nil -- one broken character must not kill the whole scan
+		end
+		return part, pos, dist
+	end
+
+	local function safeResolveWide(plr)
+		local ok, part, pos, dist = pcall(resolve, plr, cam, CONFIG.FOV * 1.35, ref)
+		if not ok then
+			return nil
+		end
+		return part, pos, dist
+	end
+
 	if CONFIG.Sticky and locked then
-		local part, pos = resolve(locked, cam, CONFIG.FOV * 1.35, ref)
+		local part, pos = safeResolveWide(locked)
 		if part then
 			return part, pos
 		end
@@ -509,7 +564,7 @@ local function getTarget(cam, ref)
 	bestScore = math.huge
 	local camPos = cam.CFrame.Position
 	for _, plr in ipairs(Players:GetPlayers()) do
-		local part, pos, dist = resolve(plr, cam, CONFIG.FOV, ref)
+		local part, pos, dist = safeResolve(plr)
 		if part then
 			local score = dist
 			if CONFIG.TargetMode == "Distance" then
@@ -2236,4 +2291,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v18 loaded - aim, aim part head/body/random, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v19 loaded - aim, aim part head/body/random, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
