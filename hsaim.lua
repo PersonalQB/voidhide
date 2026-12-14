@@ -19,7 +19,8 @@ local CONFIG = {
 	AimMode = "Hold", -- "Hold" or "Toggle"
 	FOV = 140, -- pixels
 	FOVMode = "Auto", -- "Auto", "Cursor" or "Center"
-	Smoothness = 14, -- higher = snappier, lower = softer
+	Smoothness = 18, -- higher = snappier, lower = softer
+	Snap = false, -- ignore smoothness, lock instantly every frame
 	Prediction = 0.10, -- seconds of target velocity to lead with
 	MaxDistance = 1500, -- studs
 	TeamCheck = false,
@@ -199,6 +200,13 @@ local aiming = false
 local toggled = false
 local locked = nil
 
+-- own camera rotation while aiming: games rewrite Camera.CFrame every frame,
+-- so lerping from the live camera gets erased and reads as weak + jittery
+local aimCFrame = nil
+local smoothPos = nil
+local lastTargetPart = nil
+local AIM_POS_STABILIZE = 28 -- per second filter on the target point
+
 local function getTarget(cam, ref)
 	if CONFIG.Sticky and locked then
 		local part, pos = resolve(locked, cam, CONFIG.FOV * 1.35, ref)
@@ -374,15 +382,37 @@ local function render(dt)
 	end
 
 	if targetPos then
-		local origin = cam.CFrame.Position
-		local delta = targetPos - origin
-		if delta.Magnitude > 0.01 then
-			local alpha = 1 - math.exp(-CONFIG.Smoothness * dt)
-			local look = cam.CFrame.LookVector:Lerp(delta.Unit, alpha)
-			if look.Magnitude > 1e-4 then
-				cam.CFrame = CFrame.lookAt(origin, origin + look.Unit)
-			end
+		if targetPart ~= lastTargetPart or not smoothPos then
+			smoothPos = targetPos
+			lastTargetPart = targetPart
+		else
+			local sa = 1 - math.exp(-AIM_POS_STABILIZE * dt)
+			smoothPos = smoothPos:Lerp(targetPos, sa)
 		end
+
+		local origin = cam.CFrame.Position
+		local delta = smoothPos - origin
+		if delta.Magnitude > 0.01 then
+			local desired = delta.Unit
+			local alpha = CONFIG.Snap and 1 or (1 - math.exp(-CONFIG.Smoothness * dt))
+			if not aimCFrame then
+				aimCFrame = cam.CFrame
+			end
+			local cur = aimCFrame.LookVector
+			local look
+			if cur:Dot(desired) < -0.995 then
+				look = desired
+			else
+				look = cur:Lerp(desired, alpha).Unit
+			end
+			aimCFrame = CFrame.lookAt(origin, origin + look)
+			cam.CFrame = aimCFrame
+		end
+	else
+		-- no target: keep our state glued to the live camera so re-lock starts clean
+		aimCFrame = cam.CFrame
+		smoothPos = nil
+		lastTargetPart = nil
 	end
 
 	if hudGui then
@@ -861,6 +891,7 @@ local function buildMenu()
 	addToggle("Wall Check", "WallCheck")
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
+	addToggle("Snap Aim", "Snap")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
@@ -913,6 +944,7 @@ local unload
 local inputBeganConn
 local inputEndedConn
 local focusConn
+local preRenderConn
 local RENDER_BIND = "hsaim_render"
 local boundOK = false
 local renderConn
@@ -963,6 +995,9 @@ unload = function()
 	aiming = false
 	toggled = false
 	locked = nil
+	aimCFrame = nil
+	smoothPos = nil
+	lastTargetPart = nil
 	bindPending = nil
 
 	if boundOK then
@@ -982,6 +1017,10 @@ unload = function()
 	end
 	if focusConn then
 		focusConn:Disconnect()
+	end
+	if preRenderConn then
+		preRenderConn:Disconnect()
+		preRenderConn = nil
 	end
 	for _, conn in ipairs(menuConns) do
 		conn:Disconnect()
@@ -1009,12 +1048,36 @@ end
 ---------------------------------------------------------------------------
 -- start
 ---------------------------------------------------------------------------
+local bindPriority = Enum.RenderPriority.Camera.Value + 1
+do
+	local ok, last = pcall(function()
+		return Enum.RenderPriority.Last.Value
+	end)
+	if ok and type(last) == "number" then
+		bindPriority = last
+	end
+end
+
 boundOK = pcall(function()
-	RunService:BindToRenderStep(RENDER_BIND, Enum.RenderPriority.Camera.Value + 1, render)
+	RunService:BindToRenderStep(RENDER_BIND, bindPriority, render)
 end)
 
 if not boundOK then
 	renderConn = RunService.RenderStepped:Connect(render)
 end
 
-print("[hsaim] v4 loaded - aim, esp, RSHIFT menu, END unload")
+-- second write right before the frame is drawn, in case the game's weapon
+-- camera pokes Camera.CFrame after our render step
+pcall(function()
+	preRenderConn = RunService.PreRender:Connect(function()
+		if not aiming or not aimCFrame then
+			return
+		end
+		local cam = Workspace.CurrentCamera
+		if cam then
+			cam.CFrame = aimCFrame
+		end
+	end)
+end)
+
+print("[hsaim] v5 loaded - aim, esp, RSHIFT menu, END unload")
