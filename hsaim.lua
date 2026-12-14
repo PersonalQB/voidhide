@@ -38,6 +38,138 @@ local CONFIG = {
 local LocalPlayer = Players.LocalPlayer
 
 ---------------------------------------------------------------------------
+-- config persistence: hsaim_config.txt next to the executor workspace
+---------------------------------------------------------------------------
+local CONFIG_FILE = "hsaim_config.txt"
+local fsOK = type(writefile) == "function" and type(readfile) == "function"
+local saveQueued = false
+
+local CONFIG_RANGES = {
+	FOV = { 20, 400 },
+	Smoothness = { 1, 30 },
+	Prediction = { 0, 0.4 },
+	IgnoreNear = { 0, 15 },
+}
+
+local function encodeValue(v)
+	if typeof(v) == "EnumItem" then
+		return "enum:" .. v.EnumType.Name .. ":" .. v.Name
+	elseif type(v) == "boolean" then
+		return v and "true" or "false"
+	elseif type(v) == "number" then
+		return tostring(v)
+	elseif type(v) == "string" then
+		return v
+	end
+	return nil
+end
+
+local function decodeValue(existing, raw)
+	if typeof(existing) == "EnumItem" then
+		local kind, name = raw:match("^enum:(%w+):(.+)$")
+		if not kind or not name then
+			return nil
+		end
+		local enumType = Enum[kind]
+		if not enumType then
+			return nil
+		end
+		return enumType[name]
+	elseif type(existing) == "boolean" then
+		if raw == "true" then
+			return true
+		elseif raw == "false" then
+			return false
+		end
+		return nil
+	elseif type(existing) == "number" then
+		return tonumber(raw)
+	elseif type(existing) == "string" then
+		return raw
+	end
+	return nil
+end
+
+local saveConfig, loadConfig
+
+if fsOK then
+	saveConfig = function()
+		local lines = { "hsaim_config v1" }
+		for key, v in pairs(CONFIG) do
+			local enc = encodeValue(v)
+			if enc ~= nil then
+				table.insert(lines, key .. "=" .. enc)
+			end
+		end
+		pcall(function()
+			writefile(CONFIG_FILE, table.concat(lines, "\n"))
+		end)
+	end
+
+	loadConfig = function()
+		local loaded = false
+		pcall(function()
+			if type(isfile) == "function" and not isfile(CONFIG_FILE) then
+				return
+			end
+			local raw = readfile(CONFIG_FILE)
+			if type(raw) ~= "string" or #raw == 0 then
+				return
+			end
+			for line in string.gmatch(raw, "[^\r\n]+") do
+				local key, val = line:match("^([%w_]+)=(.*)$")
+				if key and CONFIG[key] ~= nil then
+					local okDecode, decoded = pcall(decodeValue, CONFIG[key], val)
+					if okDecode and decoded ~= nil then
+						local range = CONFIG_RANGES[key]
+						if range and type(decoded) == "number" then
+							decoded = math.clamp(decoded, range[1], range[2])
+						end
+						CONFIG[key] = decoded
+						loaded = true
+					end
+				end
+			end
+		end)
+
+		-- reject junk from a hand-edited or truncated file
+		if CONFIG.AimMode ~= "Hold" and CONFIG.AimMode ~= "Toggle" then
+			CONFIG.AimMode = "Hold"
+		end
+		if CONFIG.FOVMode ~= "Auto" and CONFIG.FOVMode ~= "Cursor" and CONFIG.FOVMode ~= "Center" then
+			CONFIG.FOVMode = "Auto"
+		end
+		return loaded
+	end
+else
+	saveConfig = function() end
+	loadConfig = function()
+		return false
+	end
+end
+
+local function scheduleSave()
+	if saveQueued or not fsOK then
+		return
+	end
+	saveQueued = true
+	local function flush()
+		saveQueued = false
+		saveConfig()
+	end
+	if task and task.delay then
+		task.delay(0.4, flush)
+	else
+		flush()
+	end
+end
+
+local configLoaded = false
+if fsOK then
+	configLoaded = loadConfig()
+end
+
+---------------------------------------------------------------------------
 -- draw layer: gui only, works without the Drawing library
 ---------------------------------------------------------------------------
 local drawGui
@@ -636,6 +768,7 @@ local function buildMenu()
 				toggled = false
 				aiming = false
 			end
+			scheduleSave()
 		end)
 	end
 
@@ -672,6 +805,7 @@ local function buildMenu()
 				CONFIG.FOVMode = "Auto"
 			end
 			btn.Text = CONFIG.FOVMode
+			scheduleSave()
 		end)
 	end
 
@@ -710,6 +844,7 @@ local function buildMenu()
 		btn.MouseButton1Click:Connect(function()
 			CONFIG[key] = not CONFIG[key]
 			paint()
+			scheduleSave()
 		end)
 		paint()
 	end
@@ -810,6 +945,7 @@ local function buildMenu()
 			local a = (v - min) / (max - min)
 			fill.Size = UDim2.new(a, 0, 1, 0)
 			knob.Position = UDim2.new(a, 0, 0.5, 0)
+			scheduleSave()
 		end
 
 		local function fromX(x)
@@ -883,6 +1019,7 @@ local function buildMenu()
 			bindPending.btn.Text = prettyKey(chosen)
 			bindPending.btn.TextColor3 = TEXT
 			bindPending = nil
+			scheduleSave()
 		end
 	end))
 
@@ -992,6 +1129,8 @@ unload = function()
 	end
 	getgenv().hsaim_loaded = nil
 
+	saveConfig()
+
 	aiming = false
 	toggled = false
 	locked = nil
@@ -1080,4 +1219,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v5 loaded - aim, esp, RSHIFT menu, END unload")
+print(string.format("[hsaim] v6 loaded - aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
