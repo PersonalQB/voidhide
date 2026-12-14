@@ -19,6 +19,7 @@ local CONFIG = {
 	AimMode = "Hold", -- "Hold" or "Toggle"
 	FOV = 140, -- pixels
 	FOVMode = "Auto", -- "Auto", "Cursor" or "Center"
+	TargetMode = "Screen", -- "Screen", "Distance" or "Health"
 	Smoothness = 18, -- higher = snappier, lower = softer
 	Snap = false, -- ignore smoothness, lock instantly every frame
 	Prediction = 0.10, -- seconds of target velocity to lead with
@@ -145,6 +146,9 @@ if fsOK then
 		end
 		if CONFIG.FOVMode ~= "Auto" and CONFIG.FOVMode ~= "Cursor" and CONFIG.FOVMode ~= "Center" then
 			CONFIG.FOVMode = "Auto"
+		end
+		if CONFIG.TargetMode ~= "Screen" and CONFIG.TargetMode ~= "Distance" and CONFIG.TargetMode ~= "Health" then
+			CONFIG.TargetMode = "Screen"
 		end
 		return loaded
 	end
@@ -374,12 +378,22 @@ local function getTarget(cam, ref)
 		locked = nil
 	end
 
-	local bestPlr, bestPart, bestPos, bestDist
-	bestDist = math.huge
+	local bestPlr, bestPart, bestPos, bestScore
+	bestScore = math.huge
+	local camPos = cam.CFrame.Position
 	for _, plr in ipairs(Players:GetPlayers()) do
 		local part, pos, dist = resolve(plr, cam, CONFIG.FOV, ref)
-		if part and dist < bestDist then
-			bestPlr, bestPart, bestPos, bestDist = plr, part, pos, dist
+		if part then
+			local score = dist
+			if CONFIG.TargetMode == "Distance" then
+				score = (pos - camPos).Magnitude
+			elseif CONFIG.TargetMode == "Health" then
+				local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+				score = hum and hum.Health or math.huge
+			end
+			if score < bestScore then
+				bestPlr, bestPart, bestPos, bestScore = plr, part, pos, score
+			end
 		end
 	end
 
@@ -1000,6 +1014,43 @@ local function buildMenu()
 		end)
 	end
 
+	local function addTargetMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Target Pick",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.TargetMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			if CONFIG.TargetMode == "Screen" then
+				CONFIG.TargetMode = "Distance"
+			elseif CONFIG.TargetMode == "Distance" then
+				CONFIG.TargetMode = "Health"
+			else
+				CONFIG.TargetMode = "Screen"
+			end
+			btn.Text = CONFIG.TargetMode
+			scheduleSave()
+		end)
+	end
+
 	local function addToggle(name, key, onChange)
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
 		make("TextLabel", {
@@ -1219,6 +1270,7 @@ local function buildMenu()
 
 	addAimMode()
 	addFovMode()
+	addTargetMode()
 	addToggle("Wall Check", "WallCheck")
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
@@ -1307,7 +1359,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " fov=", tostring(CONFIG.FOV))
+	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -1820,4 +1872,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v11 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v12 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
