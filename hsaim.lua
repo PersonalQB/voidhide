@@ -1212,23 +1212,200 @@ local RENDER_BIND = "hsaim_render"
 local boundOK = false
 local renderConn
 
--- F8 prints one block of state; paste it when aiming misbehaves
-local function dumpInfo()
-	local function has(name)
-		return type(_G[name]) == "function"
-	end
+-- F8 opens an on-screen dump with a copy button (mobile consoles can't copy)
+local debugGui
+local debugLabel
+
+local function isFn(v)
+	return type(v) == "function"
+end
+
+local function collectDump()
 	local cam = Workspace.CurrentCamera
 	local mouse = LocalPlayer:GetMouse()
-	print("[hsaim] ---------------- dump ----------------")
-	print("[hsaim] executor: hooks=", type(hookmetamethod), "rawmt=", type(getrawmetatable), "setreadonly=", type(setreadonly))
-	print("[hsaim] hooks live: namecall=", hookState.namecall, "mouse=", hookState.mouse, "canHook=", hookState.couldHook)
-	print("[hsaim] cursor api: mousemoverel=", has("mousemoverel"), "mousemoveabs=", has("mousemoveabs"), "fs=", fsOK)
-	print("[hsaim] mouse: behavior=", tostring(UserInputService.MouseBehavior), "icon=", tostring(UserInputService.MouseIconEnabled))
-	print("[hsaim] mouse real=", tostring(realMouseLocation()), "mouse.X/Y=", tostring(mouse.X), tostring(mouse.Y))
-	print("[hsaim] camera: type=", tostring(cam.CameraType), "fov=", tostring(cam.FieldOfView), "vp=", tostring(cam.ViewportSize))
-	print("[hsaim] state: aiming=", aiming, "target=", tostring(locked and locked.Name), "silentPos=", tostring(silentPos), "silentScreen=", tostring(silentScreen))
-	print("[hsaim] config: silent=", CONFIG.SilentAim, "visual=", CONFIG.VisualAim, "cursor=", CONFIG.MoveCursor, "fovMode=", CONFIG.FOVMode, "fov=", CONFIG.FOV)
-	print("[hsaim] ----------------------------------------")
+	local L = {}
+	local function add(...)
+		table.insert(L, table.concat({ ... }, ""))
+	end
+	add("hsaim dump")
+	add("executor: hookmetamethod=", tostring(isFn(hookmetamethod)), " rawmt=", tostring(isFn(getrawmetatable)), " setreadonly=", tostring(isFn(setreadonly)))
+	add("hooks live: namecall=", tostring(hookState.namecall), " mouse=", tostring(hookState.mouse), " canHook=", tostring(hookState.couldHook))
+	add("cursor api: mousemoverel=", tostring(isFn(mousemoverel)), " mousemoveabs=", tostring(isFn(mousemoveabs)), " clipboard=", tostring(isFn(setclipboard) or isFn(toclipboard)))
+	add("fs=", tostring(fsOK), " configLoaded=", tostring(configLoaded))
+	add("mouse: behavior=", tostring(UserInputService.MouseBehavior), " icon=", tostring(UserInputService.MouseIconEnabled))
+	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
+	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
+	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
+	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " cursor=", tostring(CONFIG.MoveCursor), " fovMode=", tostring(CONFIG.FOVMode), " fov=", tostring(CONFIG.FOV))
+	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
+	return table.concat(L, "\n")
+end
+
+local function copyText(txt)
+	if isFn(setclipboard) and pcall(setclipboard, txt) then
+		return true
+	end
+	if isFn(toclipboard) and pcall(toclipboard, txt) then
+		return true
+	end
+	if isFn(writeclipboard) and pcall(writeclipboard, txt) then
+		return true
+	end
+	return false
+end
+
+local function buildDebug()
+	local dest
+	local ok, hui = pcall(function()
+		return gethui()
+	end)
+	if ok and hui then
+		dest = hui
+	else
+		dest = game:GetService("CoreGui")
+	end
+
+	local sg
+	local built = pcall(function()
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_debug"
+		sg.ResetOnSpawn = false
+		sg.DisplayOrder = 300
+		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		sg.Parent = dest
+	end)
+	if not built or not sg then
+		sg = Instance.new("ScreenGui")
+		sg.Name = "hsaim_debug"
+		sg.ResetOnSpawn = false
+		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+	debugGui = sg
+
+	local panel = make("Frame", {
+		Name = "Panel",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(0, 560, 0.7, 0),
+		BackgroundColor3 = Color3.fromRGB(18, 18, 22),
+		BorderSizePixel = 0,
+		Active = true,
+	}, sg)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, panel)
+	make("UIStroke", { Color = Color3.fromRGB(45, 45, 52), Thickness = 1 }, panel)
+
+	local bar = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(28, 28, 33),
+		BorderSizePixel = 0,
+	}, panel)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, bar)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -180, 1, 0),
+		Position = UDim2.new(0, 10, 0, 0),
+		BackgroundTransparency = 1,
+		Text = "hsaim debug  [F8]",
+		TextColor3 = Color3.fromRGB(70, 255, 130),
+		TextSize = 13,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, bar)
+
+	local copy = make("TextButton", {
+		Size = UDim2.new(0, 70, 0, 22),
+		Position = UDim2.new(1, -150, 0, 4),
+		BackgroundColor3 = Color3.fromRGB(40, 40, 48),
+		BorderSizePixel = 0,
+		Text = "copy",
+		TextColor3 = Color3.fromRGB(225, 225, 225),
+		TextSize = 12,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, bar)
+	make("UICorner", { CornerRadius = UDim.new(0, 5) }, copy)
+
+	local close = make("TextButton", {
+		Size = UDim2.new(0, 70, 0, 22),
+		Position = UDim2.new(1, -76, 0, 4),
+		BackgroundColor3 = Color3.fromRGB(40, 40, 48),
+		BorderSizePixel = 0,
+		Text = "close",
+		TextColor3 = Color3.fromRGB(200, 200, 200),
+		TextSize = 12,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, bar)
+	make("UICorner", { CornerRadius = UDim.new(0, 5) }, close)
+
+	local scroll = make("ScrollingFrame", {
+		Size = UDim2.new(1, -16, 1, -46),
+		Position = UDim2.new(0, 8, 0, 38),
+		BackgroundColor3 = Color3.fromRGB(12, 12, 15),
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = Color3.fromRGB(60, 60, 70),
+	}, panel)
+	make("UICorner", { CornerRadius = UDim.new(0, 5) }, scroll)
+	make("UIPadding", {
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+		PaddingTop = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+	}, scroll)
+
+	debugLabel = make("TextLabel", {
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = Color3.fromRGB(210, 210, 215),
+		TextSize = 13,
+		Font = Enum.Font.Code,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+	}, scroll)
+
+	local function flash(txt)
+		copy.Text = txt
+		task.delay(1.4, function()
+			if copy and copy.Parent then
+				copy.Text = "copy"
+			end
+		end)
+	end
+
+	copy.MouseButton1Click:Connect(function()
+		if copyText(debugLabel.Text) then
+			flash("copied")
+		else
+			flash("no clip")
+		end
+	end)
+	close.MouseButton1Click:Connect(function()
+		sg.Enabled = false
+	end)
+end
+
+local function dumpInfo()
+	local txt = collectDump()
+	print(txt)
+	local first = not debugGui
+	if first then
+		local ok = pcall(buildDebug)
+		if not ok or not debugGui then
+			return
+		end
+	end
+	if not first and debugGui.Enabled then
+		debugGui.Enabled = false
+		return
+	end
+	debugLabel.Text = txt
+	debugGui.Enabled = true
 end
 getgenv().hsaim_dump = dumpInfo
 
@@ -1527,6 +1704,11 @@ unload = function()
 		menuSG:Destroy()
 		menuSG = nil
 		menuMain = nil
+	end
+	if debugGui then
+		debugGui:Destroy()
+		debugGui = nil
+		debugLabel = nil
 	end
 
 	print("[hsaim] unloaded")
