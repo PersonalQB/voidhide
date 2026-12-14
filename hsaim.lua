@@ -55,9 +55,24 @@ local CONFIG_RANGES = {
 	IgnoreNear = { 0, 15 },
 }
 
+-- tostring() is the only reliable read here: v.EnumType.Name throws
+-- "Name is not a valid member of Enum.KeyCode" on some clients/executors, and
+-- that error used to take the whole save down with it.
+local function enumParts(v)
+	local ok, s = pcall(tostring, v)
+	if not ok or type(s) ~= "string" then
+		return nil, nil
+	end
+	return s:match("^Enum%.([%w_]+)%.(.+)$")
+end
+
 local function encodeValue(v)
 	if typeof(v) == "EnumItem" then
-		return "enum:" .. v.EnumType.Name .. ":" .. v.Name
+		local kind, name = enumParts(v)
+		if not kind or not name then
+			return nil
+		end
+		return "enum:" .. kind .. ":" .. name
 	elseif type(v) == "boolean" then
 		return v and "true" or "false"
 	elseif type(v) == "number" then
@@ -70,15 +85,23 @@ end
 
 local function decodeValue(existing, raw)
 	if typeof(existing) == "EnumItem" then
-		local kind, name = raw:match("^enum:(%w+):(.+)$")
+		local kind, name = raw:match("^enum:([%w_]+):(.+)$")
 		if not kind or not name then
 			return nil
 		end
-		local enumType = Enum[kind]
-		if not enumType then
+		local okType, enumType = pcall(function()
+			return Enum[kind]
+		end)
+		if not okType or enumType == nil then
 			return nil
 		end
-		return enumType[name]
+		local okItem, item = pcall(function()
+			return enumType[name]
+		end)
+		if okItem and typeof(item) == "EnumItem" then
+			return item
+		end
+		return nil
 	elseif type(existing) == "boolean" then
 		if raw == "true" then
 			return true
@@ -146,8 +169,10 @@ if fsOK then
 		local encoded = {}
 		local lines = { "hsaim_config v2" }
 		for key, v in pairs(CONFIG) do
-			local enc = encodeValue(v)
-			if enc ~= nil then
+			-- one unencodable value must not cost the whole save: skip it, keep
+			-- writing everything else
+			local ok, enc = pcall(encodeValue, v)
+			if ok and enc ~= nil then
 				encoded[key] = enc
 				table.insert(lines, key .. "=" .. enc)
 			end
@@ -206,8 +231,8 @@ else
 	saveConfig = function()
 		local encoded = {}
 		for key, v in pairs(CONFIG) do
-			local enc = encodeValue(v)
-			if enc ~= nil then
+			local ok, enc = pcall(encodeValue, v)
+			if ok and enc ~= nil then
 				encoded[key] = enc
 			end
 		end
@@ -2122,4 +2147,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v16 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v17 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
