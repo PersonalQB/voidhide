@@ -493,6 +493,63 @@ end
 ---------------------------------------------------------------------------
 local espClock = 0
 
+-- Rotate our own camera so the target sits exactly on `ref` — the cursor (or
+-- the crosshair when the game hides it). That is also the screen point the game
+-- turns into a shot, so aiming at the target means aiming at ref.
+local function aimCamera(cam, pos, ref, dt)
+	local livePos = cam.CFrame.Position
+	if not aimCFrame then
+		aimCFrame = cam.CFrame
+	end
+	aimCFrame = CFrame.new(livePos) * (aimCFrame - aimCFrame.Position)
+	cam.CFrame = aimCFrame
+
+	local origin = livePos
+	local vp = cam.ViewportSize
+	local h = math.max(vp.Y, 1)
+	local focal = (h * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5)
+	if focal < 1 then
+		focal = 1
+	end
+
+	local alpha = CONFIG.Snap and 1 or (1 - math.exp(-CONFIG.Smoothness * dt))
+
+	local sp = cam:WorldToViewportPoint(pos)
+	if sp.Z <= 0.01 then
+		-- behind the camera: swing the view around, ignore the screen offset
+		local dir = pos - origin
+		if dir.Magnitude < 0.01 then
+			return
+		end
+		local look = aimCFrame.LookVector:Lerp(dir.Unit, alpha)
+		if look.Magnitude > 1e-4 then
+			aimCFrame = CFrame.lookAt(origin, origin + look.Unit)
+			cam.CFrame = aimCFrame
+		end
+		return
+	end
+
+	local ex = sp.X - ref.X
+	local ey = sp.Y - ref.Y
+	if math.abs(ex) < 0.75 and math.abs(ey) < 0.75 then
+		return
+	end
+
+	-- snap onto a target that is far off the crosshair, glide once it is close
+	local far = math.abs(ex) > 80 or math.abs(ey) > 80
+	local k = far and 1 or alpha
+
+	-- screen offset -> angle, rotate in local space so the offset shrinks
+	local yaw = -math.atan(ex / focal) * k
+	local pitch = -math.atan(ey / focal) * k
+	local limit = 0.75
+	yaw = math.clamp(yaw, -limit, limit)
+	pitch = math.clamp(pitch, -limit, limit)
+
+	aimCFrame = aimCFrame * CFrame.Angles(pitch, yaw, 0)
+	cam.CFrame = aimCFrame
+end
+
 local function render(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then
@@ -515,7 +572,7 @@ local function render(dt)
 	end
 
 	silentPart = (CONFIG.SilentAim and targetPart) or nil
-	silentPos = (CONFIG.SilentAim and targetPos) or nil
+	silentPos = (CONFIG.SilentAim and (smoothPos or targetPos)) or nil
 	setMouseHook(CONFIG.SilentAim)
 
 	if ring then
@@ -535,25 +592,7 @@ local function render(dt)
 			local sa = 1 - math.exp(-AIM_POS_STABILIZE * dt)
 			smoothPos = smoothPos:Lerp(targetPos, sa)
 		end
-
-		local origin = cam.CFrame.Position
-		local delta = smoothPos - origin
-		if delta.Magnitude > 0.01 then
-			local desired = delta.Unit
-			local alpha = CONFIG.Snap and 1 or (1 - math.exp(-CONFIG.Smoothness * dt))
-			if not aimCFrame then
-				aimCFrame = cam.CFrame
-			end
-			local cur = aimCFrame.LookVector
-			local look
-			if cur:Dot(desired) < -0.995 then
-				look = desired
-			else
-				look = cur:Lerp(desired, alpha).Unit
-			end
-			aimCFrame = CFrame.lookAt(origin, origin + look)
-			cam.CFrame = aimCFrame
-		end
+		aimCamera(cam, smoothPos, ref, dt)
 	else
 		-- no target: keep our state glued to the live camera so re-lock starts clean
 		aimCFrame = cam.CFrame
@@ -1429,4 +1468,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v7 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v8 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
