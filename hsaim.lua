@@ -575,6 +575,8 @@ local mLastX, mLastY = 0, 0
 local mFlips = 0
 local mStall = 0
 local mStuck = 0
+local mFov = nil
+local mCamType = nil
 
 local function steerMouse(pos)
 	if not pos or type(mousemoverel) ~= "function" then
@@ -587,6 +589,19 @@ local function steerMouse(pos)
 	local sp = cam:WorldToViewportPoint(pos)
 	if sp.Z <= 0 then
 		return false
+	end
+
+	-- ADS swaps the camera (third person shoulder, scriptable, narrower fov) and
+	-- that changes how many degrees one pixel of mouse buys. re-tune instead of
+	-- reading the new sensitivity as a stall.
+	if cam.FieldOfView ~= mFov or cam.CameraType ~= mCamType then
+		mFov = cam.FieldOfView
+		mCamType = cam.CameraType
+		mouseGain = 0.5
+		mStuck = 0
+		mFlips = 0
+		mStall = 0
+		mLastX, mLastY = 0, 0
 	end
 
 	local cur = realMouseLocation()
@@ -1805,4 +1820,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v10 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v11 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
