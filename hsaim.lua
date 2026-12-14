@@ -28,6 +28,7 @@ local CONFIG = {
 	WallCheck = true,
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- "Head", "Body" or "Random" (per target)
+	HeadChance = 50, -- percent of Random picks that go for the head
 	Sticky = true, -- keep the locked target until it leaves the ring
 	SilentAim = true, -- spoof the aim direction, server sees the target
 	VisualAim = true, -- move the real camera onto the target
@@ -53,6 +54,7 @@ local CONFIG_RANGES = {
 	Smoothness = { 1, 30 },
 	Prediction = { 0, 0.4 },
 	IgnoreNear = { 0, 15 },
+	HeadChance = { 0, 100 },
 }
 
 -- tostring() is the only reliable read here: v.EnumType.Name throws
@@ -380,7 +382,7 @@ end
 -- Aim point selection: Head only, Body only, or a per-target random roll that is
 -- held for the whole engagement so the reticle does not jump between the two.
 local randomPart = setmetatable({}, { __mode = "k" })
-local lastPartMode = nil
+local headStreak = 0 -- consecutive head picks, so the random mode cannot train heads
 
 local function bodyPart(char)
 	local p = char:FindFirstChild("UpperTorso")
@@ -407,9 +409,22 @@ local function rollPart(char, plr, mode)
 	elseif mode == "Body" then
 		return bodyPart(char) or headPart(char)
 	end
+	-- Random: honour the requested headshot share instead of a coin flip
 	local choice = randomPart[plr]
 	if not choice then
-		choice = math.random(2) == 1 and "Head" or "Body"
+		local pct = math.clamp(CONFIG.HeadChance or 50, 0, 100)
+		local roll = math.random() * 100
+		choice = roll < pct and "Head" or "Body"
+		-- no headshot trains: a run of heads is the exact pattern that gets
+		-- flagged, so cap the streak even when the percentage says otherwise
+		if choice == "Head" and headStreak >= 2 then
+			choice = "Body"
+		end
+		if choice == "Head" then
+			headStreak = headStreak + 1
+		else
+			headStreak = 0
+		end
 		randomPart[plr] = choice
 	end
 	if choice == "Head" then
@@ -970,7 +985,7 @@ local function render(dt)
 			centerMode and "center" or "cursor",
 			aiming and "aim" or "idle",
 			targetPart and "lock" or "sweep",
-			string.lower(CONFIG.AimPart),
+			(CONFIG.AimPart == "Random") and string.format("random %d%%", math.floor(CONFIG.HeadChance + 0.5)) or string.lower(CONFIG.AimPart),
 			mouseDriven and " :: mouse" or "",
 			CONFIG.SilentAim and " :: silent" or ""
 		)
@@ -1303,6 +1318,7 @@ local function buildMenu()
 				CONFIG.AimPart = "Head"
 			end
 			btn.Text = CONFIG.AimPart
+			headStreak = 0
 			scheduleSave()
 		end)
 	end
@@ -1552,6 +1568,10 @@ local function buildMenu()
 	addSlider("Near Ignore", 0, 15, 1, "IgnoreNear", function(v)
 		return string.format("%d st", v)
 	end)
+	addSlider("Head Chance", 0, 100, 5, "HeadChance", function(v)
+		headStreak = 0
+		return string.format("%d%%", v)
+	end)
 
 	-- mobile keyboards have no END key and no console, so the two lifecycle
 	-- actions live in the menu too
@@ -1673,7 +1693,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " fov=", tostring(CONFIG.FOV))
+	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -2291,4 +2311,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v19 loaded - aim, aim part head/body/random, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v20 loaded - aim, aim part with head chance, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
