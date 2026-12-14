@@ -1295,6 +1295,40 @@ local function buildMenu()
 	addSlider("Near Ignore", 0, 15, 1, "IgnoreNear", function(v)
 		return string.format("%d st", v)
 	end)
+
+	-- mobile keyboards have no END key and no console, so the two lifecycle
+	-- actions live in the menu too
+	local function addButton(label, bg, onClick)
+		local btn = make("TextButton", {
+			Size = UDim2.new(1, -4, 0, 30),
+			BackgroundColor3 = bg,
+			BorderSizePixel = 0,
+			Text = label,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, content)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			onClick(btn)
+		end)
+		return btn
+	end
+
+	addButton("Reload (fetch latest)", Color3.fromRGB(36, 84, 56), function(btn)
+		btn.Text = "reloading..."
+		if type(getgenv().hsaim_reload) == "function" then
+			task.spawn(getgenv().hsaim_reload)
+		else
+			btn.Text = "Reload (fetch latest)"
+		end
+	end)
+	addButton("Unload", Color3.fromRGB(104, 42, 42), function()
+		if type(getgenv().hsaim_unload) == "function" then
+			getgenv().hsaim_unload()
+		end
+	end)
 end
 
 local okMenu = pcall(buildMenu)
@@ -1543,7 +1577,9 @@ inputBeganConn = UserInputService.InputBegan:Connect(function(input, processed)
 		end
 		return
 	end
-	if input.KeyCode == CONFIG.UnloadKey and not processed then
+	-- not gated on `processed`: some games swallow every key press, and an unload
+	-- that the game can block is worse than no unload at all
+	if input.KeyCode == CONFIG.UnloadKey then
 		unload()
 		return
 	end
@@ -1837,6 +1873,38 @@ unload = function()
 	print("[hsaim] unloaded")
 end
 
+getgenv().hsaim_unload = unload
+
+-- pull the newest file and run it in this same session: unload first so the
+-- guard and the hooks are free, then HttpGet with a unique query so the raw
+-- CDN cannot hand back a cached older copy
+local SELF_URL = "https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua"
+getgenv().hsaim_reload = function(url)
+	url = url or SELF_URL
+	local stamp = tostring(os.time()) .. tostring(math.random(1000, 9999))
+	unload()
+	task.wait(0.2)
+	local ok, src = pcall(function()
+		return game:HttpGet(url .. "?t=" .. stamp, true)
+	end)
+	if not ok or type(src) ~= "string" or #src == 0 then
+		warn("[hsaim] reload failed: could not fetch " .. url)
+		return
+	end
+	local fn, err = loadstring(src)
+	if not fn then
+		warn("[hsaim] reload failed: " .. tostring(err))
+		return
+	end
+	local ran = pcall(fn)
+	if not ran then
+		warn("[hsaim] reload failed while running")
+		return
+	end
+	print("[hsaim] reloaded from " .. url)
+end
+getgenv().hsaim_url = SELF_URL
+
 ---------------------------------------------------------------------------
 -- start
 ---------------------------------------------------------------------------
@@ -1872,4 +1940,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v12 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v13 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
