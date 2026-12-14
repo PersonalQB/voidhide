@@ -28,6 +28,8 @@ local CONFIG = {
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- falls back to HumanoidRootPart
 	Sticky = true, -- keep the locked target until it leaves the ring
+	SilentAim = false, -- spoof the aim direction, server sees the target
+	VisualAim = true, -- move the real camera onto the target
 	ESP = true, -- chams + name/health tags
 	ShowFOV = true,
 	ShowHUD = true,
@@ -315,7 +317,9 @@ local function resolve(plr, cam, fov, ref)
 	end
 
 	if CONFIG.WallCheck then
+		internalRay = true
 		local hit = Workspace:Raycast(origin, delta, rayParams)
+		internalRay = false
 		if hit and not hit.Instance:IsDescendantOf(char) then
 			local hitDist = (hit.Position - origin).Magnitude
 			-- own weapon / first person viewmodel sits right in front of the camera
@@ -338,6 +342,12 @@ local aimCFrame = nil
 local smoothPos = nil
 local lastTargetPart = nil
 local AIM_POS_STABILIZE = 28 -- per second filter on the target point
+
+-- silent aim state: where the client should claim it is pointing
+local silentPos = nil
+local silentPart = nil
+local internalRay = false
+local setMouseHook = function() end -- installed later, no-op until then
 
 local function getTarget(cam, ref)
 	if CONFIG.Sticky and locked then
@@ -504,6 +514,10 @@ local function render(dt)
 		targetPart, targetPos = getTarget(cam, ref)
 	end
 
+	silentPart = (CONFIG.SilentAim and targetPart) or nil
+	silentPos = (CONFIG.SilentAim and targetPos) or nil
+	setMouseHook(CONFIG.SilentAim)
+
 	if ring then
 		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
 		ring.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
@@ -513,7 +527,7 @@ local function render(dt)
 		end
 	end
 
-	if targetPos then
+	if targetPos and CONFIG.VisualAim then
 		if targetPart ~= lastTargetPart or not smoothPos then
 			smoothPos = targetPos
 			lastTargetPart = targetPart
@@ -549,7 +563,13 @@ local function render(dt)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
-		hudGui.Text = string.format("hsaim :: %s :: %s :: %s", centerMode and "center" or "cursor", aiming and "aim" or "idle", targetPart and "lock" or "sweep")
+		hudGui.Text = string.format(
+			"hsaim :: %s :: %s :: %s%s",
+			centerMode and "center" or "cursor",
+			aiming and "aim" or "idle",
+			targetPart and "lock" or "sweep",
+			CONFIG.SilentAim and " :: silent" or ""
+		)
 		hudGui.TextColor3 = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
 	end
 
@@ -809,7 +829,7 @@ local function buildMenu()
 		end)
 	end
 
-	local function addToggle(name, key)
+	local function addToggle(name, key, onChange)
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
 		make("TextLabel", {
 			Size = UDim2.new(1, -70, 1, 0),
@@ -845,6 +865,9 @@ local function buildMenu()
 			CONFIG[key] = not CONFIG[key]
 			paint()
 			scheduleSave()
+			if onChange then
+				onChange(CONFIG[key])
+			end
 		end)
 		paint()
 	end
@@ -1029,6 +1052,8 @@ local function buildMenu()
 	addToggle("Team Check", "TeamCheck")
 	addToggle("Sticky Lock", "Sticky")
 	addToggle("Snap Aim", "Snap")
+	addToggle("Silent Aim", "SilentAim")
+	addToggle("Visual Aim", "VisualAim")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
@@ -1121,6 +1146,190 @@ focusConn = UserInputService.WindowFocusReleased:Connect(function()
 end)
 
 ---------------------------------------------------------------------------
+-- silent aim hooks: the server only sees what the client's own rays report
+--------------------------------------------------------------------------
+local restoreHooks = function() end
+
+do
+	local hasHook = type(hookmetamethod) == "function" or type(getrawmetatable) == "function"
+	if not hasHook then
+		warn("[hsaim] no metamethod hooking on this executor, silent aim unavailable")
+	else
+		local function wrap(fn)
+			if type(newcclosure) == "function" then
+				local ok, c = pcall(newcclosure, fn)
+				if ok and c then
+					return c
+				end
+			end
+			return fn
+		end
+
+		local mt
+		do
+			local ok, raw = pcall(function()
+				return getrawmetatable(game)
+			end)
+			if ok then
+				mt = raw
+			end
+		end
+
+		local oldNamecall = mt and mt.__namecall or nil
+		local savedIndex = mt and mt.__index or nil
+		local mouse = LocalPlayer:GetMouse()
+
+		local function rayTo()
+			local cam = Workspace.CurrentCamera
+			if not cam then
+				return nil
+			end
+			local o = cam.CFrame.Position
+			local d = silentPos - o
+			if d.Magnitude < 0.01 then
+				return nil
+			end
+			return o, d
+		end
+
+		local namecallHook = function(self, ...)
+			if silentPos == nil or type(getnamecallmethod) ~= "function" then
+				return oldNamecall(self, ...)
+			end
+			local method = getnamecallmethod()
+
+			if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
+				local cam = Workspace.CurrentCamera
+				if cam and self == cam then
+					local o, d = rayTo()
+					if o then
+						return Ray.new(o, d)
+					end
+				end
+			elseif method == "Raycast" then
+				if self == Workspace and not internalRay then
+					local origin, dir, params = ...
+					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
+						local nd = silentPos - origin
+						if nd.Magnitude > 0.01 then
+							return oldNamecall(self, origin, nd, params)
+						end
+					end
+				end
+			elseif method == "FindPartOnRay"
+				or method == "FindPartOnRayWithIgnoreList"
+				or method == "FindPartOnRayWithWhitelist" then
+				if not internalRay then
+					local ray = ...
+					if typeof(ray) == "Ray" then
+						local nd = silentPos - ray.Origin
+						if nd.Magnitude > 0.01 then
+							return oldNamecall(self, Ray.new(ray.Origin, nd), select(2, ...))
+						end
+					end
+				end
+			end
+
+			return oldNamecall(self, ...)
+		end
+
+		local indexHook = function(self, key)
+			if silentPos == nil or self ~= mouse then
+				return savedIndex(self, key)
+			end
+			local o, d = rayTo()
+			if not o then
+				return savedIndex(self, key)
+			end
+			if key == "Hit" then
+				return CFrame.lookAt(silentPos, silentPos + d.Unit)
+			elseif key == "Target" then
+				return silentPart
+			elseif key == "UnitRay" then
+				return Ray.new(o, d)
+			elseif key == "Origin" then
+				return CFrame.lookAt(o, silentPos)
+			end
+			return savedIndex(self, key)
+		end
+
+		local namecallInstalled = false
+		local indexInstalled = false
+		local indexWrapped = wrap(indexHook)
+
+		if type(oldNamecall) == "function" then
+			local wrapped = wrap(namecallHook)
+			if type(hookmetamethod) == "function" then
+				local ok, prev = pcall(hookmetamethod, game, "__namecall", wrapped)
+				if ok and type(prev) == "function" then
+					oldNamecall = prev
+					namecallInstalled = true
+				end
+			end
+			if not namecallInstalled and mt then
+				local ok = pcall(function()
+					setreadonly(mt, false)
+					mt.__namecall = wrapped
+					setreadonly(mt, true)
+				end)
+				if ok then
+					namecallInstalled = true
+				end
+			end
+		end
+
+		-- property reads are the hot path, so the mouse hook only lives while silent aim is on
+		setMouseHook = function(on)
+			if type(savedIndex) ~= "function" then
+				return
+			end
+			if on and not indexInstalled then
+				if type(hookmetamethod) == "function" then
+					local ok, prev = pcall(hookmetamethod, game, "__index", indexWrapped)
+					if ok and type(prev) == "function" then
+						savedIndex = prev
+						indexInstalled = true
+						return
+					end
+				end
+				if mt then
+					local ok = pcall(function()
+						setreadonly(mt, false)
+						mt.__index = indexWrapped
+						setreadonly(mt, true)
+					end)
+					if ok then
+						indexInstalled = true
+					end
+				end
+			elseif not on and indexInstalled then
+				if mt then
+					pcall(function()
+						setreadonly(mt, false)
+						mt.__index = savedIndex
+						setreadonly(mt, true)
+					end)
+				end
+				indexInstalled = false
+			end
+		end
+
+		restoreHooks = function()
+			silentPos = nil
+			silentPart = nil
+			setMouseHook(false)
+			if namecallInstalled and mt then
+				pcall(function()
+					setreadonly(mt, false)
+					mt.__namecall = oldNamecall
+					setreadonly(mt, true)
+				end)
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------------------
 -- teardown
 ---------------------------------------------------------------------------
 unload = function()
@@ -1130,6 +1339,7 @@ unload = function()
 	getgenv().hsaim_loaded = nil
 
 	saveConfig()
+	restoreHooks()
 
 	aiming = false
 	toggled = false
@@ -1219,4 +1429,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v6 loaded - aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v7 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
