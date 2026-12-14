@@ -30,7 +30,7 @@ local CONFIG = {
 	Sticky = true, -- keep the locked target until it leaves the ring
 	SilentAim = true, -- spoof the aim direction, server sees the target
 	VisualAim = true, -- move the real camera onto the target
-	MoveCursor = true, -- drag the os cursor onto the target while aiming
+	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
 	ShowFOV = true,
 	ShowHUD = true,
@@ -566,34 +566,85 @@ local function aimCamera(cam, pos, ref, dt)
 	cam.CFrame = aimCFrame
 end
 
--- Drag the physical cursor onto the target. Games that read the OS cursor for
--- their aim never look at the camera, so the only thing they understand is the
--- pointer actually being on the player.
-local function moveCursor(pos, centerMode)
-	if not CONFIG.MoveCursor or centerMode or not pos then
-		return
-	end
-	if type(mousemoverel) ~= "function" then
-		return
+-- Drive the game's own camera with relative mouse deltas. Games that own the
+-- camera (CameraType.Scriptable, LockCenter cursor) ignore Camera.CFrame writes
+-- and keep their own yaw/pitch, but they all consume mouse movement. So: feed
+-- the mouse, measure where the target lands, repeat. Gain self-tunes.
+local mouseGain = 0.5
+local mLastX, mLastY = 0, 0
+local mFlips = 0
+local mStall = 0
+local mStuck = 0
+
+local function steerMouse(pos)
+	if not pos or type(mousemoverel) ~= "function" then
+		return false
 	end
 	local cam = Workspace.CurrentCamera
 	if not cam then
-		return
+		return false
 	end
 	local sp = cam:WorldToViewportPoint(pos)
 	if sp.Z <= 0 then
-		return
+		return false
 	end
+
 	local cur = realMouseLocation()
-	local dx = sp.X - cur.X
-	local dy = sp.Y - cur.Y
-	local d = math.sqrt(dx * dx + dy * dy)
-	if d < 2 then
-		return
+	local ex = sp.X - cur.X
+	local ey = sp.Y - cur.Y
+	if math.abs(ex) < 3 and math.abs(ey) < 3 then
+		mLastX, mLastY = 0, 0
+		mStall = 0
+		return true
 	end
-	local step = math.min(d, 90)
-	local k = step / d
-	pcall(mousemoverel, dx * k, dy * k)
+
+	local flipped = (mLastX ~= 0 and ex * mLastX < 0) or (mLastY ~= 0 and ey * mLastY < 0)
+	local shrinking = (math.abs(ex) + math.abs(ey)) < (math.abs(mLastX) + math.abs(mLastY))
+
+	if flipped then
+		mFlips = mFlips + 1
+		if mFlips >= 2 then
+			mouseGain = math.max(0.08, mouseGain * 0.6)
+			mFlips = 0
+		end
+	elseif shrinking then
+		mFlips = 0
+		mStall = 0
+	else
+		mStall = mStall + 1
+		if mStall >= 8 then
+			mouseGain = math.min(3, mouseGain * 1.3)
+			mStall = 0
+		end
+	end
+
+	-- the game is not reacting to injected mouse movement at all: hand it back
+	-- to the camera writer instead of spinning the pointer forever
+	if shrinking then
+		mStuck = 0
+	else
+		mStuck = mStuck + 1
+		if mStuck > 90 then
+			mStuck = 0
+			mouseGain = 0.5
+			return false
+		end
+	end
+
+	mLastX, mLastY = ex, ey
+
+	local dx = ex * mouseGain
+	local dy = ey * mouseGain
+	local d = math.sqrt(dx * dx + dy * dy)
+	local maxStep = 90
+	if d > maxStep then
+		local k = maxStep / d
+		dx, dy = dx * k, dy * k
+	end
+	if math.abs(dx) >= 0.5 or math.abs(dy) >= 0.5 then
+		pcall(mousemoverel, dx, dy)
+	end
+	return true
 end
 
 local function render(dt)
@@ -639,7 +690,12 @@ local function render(dt)
 		lastTargetPart = nil
 	end
 
-	if targetPos and CONFIG.VisualAim then
+	local mouseDriven = false
+	if targetPos and CONFIG.MouseAim then
+		mouseDriven = steerMouse(smoothPos)
+	end
+
+	if targetPos and not mouseDriven and CONFIG.VisualAim then
 		local vp = cam.ViewportSize
 		aimCamera(cam, smoothPos, Vector2.new(vp.X * 0.5, vp.Y * 0.5), dt)
 	else
@@ -659,15 +715,15 @@ local function render(dt)
 		end
 	end
 	setMouseHook(CONFIG.SilentAim)
-	moveCursor(aimPoint, centerMode)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
 		hudGui.Text = string.format(
-			"hsaim :: %s :: %s :: %s%s",
+			"hsaim :: %s :: %s :: %s%s%s",
 			centerMode and "center" or "cursor",
 			aiming and "aim" or "idle",
 			targetPart and "lock" or "sweep",
+			mouseDriven and " :: mouse" or "",
 			CONFIG.SilentAim and " :: silent" or ""
 		)
 		hudGui.TextColor3 = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
@@ -1154,7 +1210,7 @@ local function buildMenu()
 	addToggle("Snap Aim", "Snap")
 	addToggle("Silent Aim", "SilentAim")
 	addToggle("Visual Aim", "VisualAim")
-	addToggle("Move Cursor", "MoveCursor")
+	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
@@ -1236,7 +1292,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " cursor=", tostring(CONFIG.MoveCursor), " fovMode=", tostring(CONFIG.FOVMode), " fov=", tostring(CONFIG.FOV))
+	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -1749,4 +1805,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v9 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v10 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
