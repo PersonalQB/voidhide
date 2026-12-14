@@ -28,8 +28,9 @@ local CONFIG = {
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- falls back to HumanoidRootPart
 	Sticky = true, -- keep the locked target until it leaves the ring
-	SilentAim = false, -- spoof the aim direction, server sees the target
+	SilentAim = true, -- spoof the aim direction, server sees the target
 	VisualAim = true, -- move the real camera onto the target
+	MoveCursor = true, -- drag the os cursor onto the target while aiming
 	ESP = true, -- chams + name/health tags
 	ShowFOV = true,
 	ShowHUD = true,
@@ -96,7 +97,7 @@ local saveConfig, loadConfig
 
 if fsOK then
 	saveConfig = function()
-		local lines = { "hsaim_config v1" }
+		local lines = { "hsaim_config v2" }
 		for key, v in pairs(CONFIG) do
 			local enc = encodeValue(v)
 			if enc ~= nil then
@@ -116,6 +117,10 @@ if fsOK then
 			end
 			local raw = readfile(CONFIG_FILE)
 			if type(raw) ~= "string" or #raw == 0 then
+				return
+			end
+			-- old layout: drop it, the aim toggles changed meaning
+			if not raw:match("^hsaim_config v2") then
 				return
 			end
 			for line in string.gmatch(raw, "[^\r\n]+") do
@@ -260,12 +265,22 @@ local function isCenterMode()
 	return false
 end
 
+local internalRef = false
+local silentScreen = nil -- target position on screen, what we tell the game the mouse is
+
+local function realMouseLocation()
+	internalRef = true
+	local v = UserInputService:GetMouseLocation()
+	internalRef = false
+	return v
+end
+
 local function referencePoint(cam, centerMode)
 	if centerMode then
 		local vp = cam.ViewportSize
 		return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 	end
-	return UserInputService:GetMouseLocation()
+	return realMouseLocation()
 end
 
 -- returns part, aimPos, screenDistance or nil
@@ -550,6 +565,36 @@ local function aimCamera(cam, pos, ref, dt)
 	cam.CFrame = aimCFrame
 end
 
+-- Drag the physical cursor onto the target. Games that read the OS cursor for
+-- their aim never look at the camera, so the only thing they understand is the
+-- pointer actually being on the player.
+local function moveCursor(pos, centerMode)
+	if not CONFIG.MoveCursor or centerMode or not pos then
+		return
+	end
+	if type(mousemoverel) ~= "function" then
+		return
+	end
+	local cam = Workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	local sp = cam:WorldToViewportPoint(pos)
+	if sp.Z <= 0 then
+		return
+	end
+	local cur = realMouseLocation()
+	local dx = sp.X - cur.X
+	local dy = sp.Y - cur.Y
+	local d = math.sqrt(dx * dx + dy * dy)
+	if d < 2 then
+		return
+	end
+	local step = math.min(d, 90)
+	local k = step / d
+	pcall(mousemoverel, dx * k, dy * k)
+end
+
 local function render(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then
@@ -571,10 +616,6 @@ local function render(dt)
 		targetPart, targetPos = getTarget(cam, ref)
 	end
 
-	silentPart = (CONFIG.SilentAim and targetPart) or nil
-	silentPos = (CONFIG.SilentAim and (smoothPos or targetPos)) or nil
-	setMouseHook(CONFIG.SilentAim)
-
 	if ring then
 		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
 		ring.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
@@ -584,7 +625,7 @@ local function render(dt)
 		end
 	end
 
-	if targetPos and CONFIG.VisualAim then
+	if targetPos then
 		if targetPart ~= lastTargetPart or not smoothPos then
 			smoothPos = targetPos
 			lastTargetPart = targetPart
@@ -592,13 +633,32 @@ local function render(dt)
 			local sa = 1 - math.exp(-AIM_POS_STABILIZE * dt)
 			smoothPos = smoothPos:Lerp(targetPos, sa)
 		end
-		aimCamera(cam, smoothPos, ref, dt)
 	else
-		-- no target: keep our state glued to the live camera so re-lock starts clean
-		aimCFrame = cam.CFrame
 		smoothPos = nil
 		lastTargetPart = nil
 	end
+
+	if targetPos and CONFIG.VisualAim then
+		local vp = cam.ViewportSize
+		aimCamera(cam, smoothPos, Vector2.new(vp.X * 0.5, vp.Y * 0.5), dt)
+	else
+		-- no aim write: keep our state glued to the live camera so re-lock starts clean
+		aimCFrame = cam.CFrame
+	end
+
+	local aimPoint = smoothPos or targetPos
+
+	silentPart = (CONFIG.SilentAim and targetPart) or nil
+	silentPos = (CONFIG.SilentAim and aimPoint) or nil
+	silentScreen = nil
+	if CONFIG.SilentAim and aimPoint then
+		local sp = cam:WorldToViewportPoint(aimPoint)
+		if sp.Z > 0 then
+			silentScreen = Vector2.new(sp.X, sp.Y)
+		end
+	end
+	setMouseHook(CONFIG.SilentAim)
+	moveCursor(aimPoint, centerMode)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
@@ -766,7 +826,7 @@ local function buildMenu()
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 			return
 		end
-		local start = UserInputService:GetMouseLocation()
+		local start = realMouseLocation()
 		local startPos = main.Position
 		local conn
 		local stop
@@ -778,7 +838,7 @@ local function buildMenu()
 			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
 				return
 			end
-			local delta = UserInputService:GetMouseLocation() - start
+			local delta = realMouseLocation() - start
 			local vp = Workspace.CurrentCamera.ViewportSize
 			local x = math.clamp(startPos.X.Offset + delta.X, -main.AbsoluteSize.X + 60, vp.X - 60)
 			local y = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 30)
@@ -1026,7 +1086,7 @@ local function buildMenu()
 		end
 		hit.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				press(UserInputService:GetMouseLocation().X)
+				press(realMouseLocation().X)
 			elseif input.UserInputType == Enum.UserInputType.Touch then
 				press(input.Position.X)
 			end
@@ -1036,7 +1096,7 @@ local function buildMenu()
 				return
 			end
 			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				fromX(UserInputService:GetMouseLocation().X)
+				fromX(realMouseLocation().X)
 			elseif input.UserInputType == Enum.UserInputType.Touch then
 				fromX(input.Position.X)
 			end
@@ -1093,6 +1153,7 @@ local function buildMenu()
 	addToggle("Snap Aim", "Snap")
 	addToggle("Silent Aim", "SilentAim")
 	addToggle("Visual Aim", "VisualAim")
+	addToggle("Move Cursor", "MoveCursor")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
@@ -1121,7 +1182,7 @@ local function overMenu()
 	if not menuSG or not menuSG.Enabled or not menuMain then
 		return false
 	end
-	local m = UserInputService:GetMouseLocation()
+	local m = realMouseLocation()
 	local ap = menuMain.AbsolutePosition
 	local asz = menuMain.AbsoluteSize
 	return m.X >= ap.X and m.X <= ap.X + asz.X and m.Y >= ap.Y and m.Y <= ap.Y + asz.Y
@@ -1245,6 +1306,10 @@ do
 						return Ray.new(o, d)
 					end
 				end
+			elseif method == "GetMouseLocation" then
+				if self == UserInputService and silentScreen and not internalRef then
+					return silentScreen
+				end
 			elseif method == "Raycast" then
 				if self == Workspace and not internalRay then
 					local origin, dir, params = ...
@@ -1288,6 +1353,10 @@ do
 				return Ray.new(o, d)
 			elseif key == "Origin" then
 				return CFrame.lookAt(o, silentPos)
+			elseif key == "X" and silentScreen then
+				return silentScreen.X
+			elseif key == "Y" and silentScreen then
+				return silentScreen.Y
 			end
 			return savedIndex(self, key)
 		end
@@ -1468,4 +1537,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v8 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v9 loaded - aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
