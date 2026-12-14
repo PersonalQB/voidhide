@@ -96,49 +96,99 @@ end
 
 local saveConfig, loadConfig
 
+-- In-session copy. Mobile executors swap their workspace folder between runs,
+-- so the file can be written and read back in one session and vanish in the
+-- next. This table survives the script reloading inside the same game session,
+-- which is exactly the path you use (menu -> Reload).
+local MEM = getgenv().hsaim_mem
+if type(MEM) ~= "table" then
+	MEM = {}
+	getgenv().hsaim_mem = MEM
+end
+
+local function applyConfig(encoded)
+	local applied = false
+	for key, raw in pairs(encoded) do
+		if CONFIG[key] ~= nil then
+			local okDecode, decoded = pcall(decodeValue, CONFIG[key], raw)
+			if okDecode and decoded ~= nil then
+				local range = CONFIG_RANGES[key]
+				if range and type(decoded) == "number" then
+					decoded = math.clamp(decoded, range[1], range[2])
+				end
+				CONFIG[key] = decoded
+				applied = true
+			end
+		end
+	end
+	return applied
+end
+
+local function parseConfig(raw)
+	local map = {}
+	if type(raw) ~= "string" or #raw == 0 then
+		return map
+	end
+	if not raw:match("^hsaim_config v2") then
+		return map
+	end
+	for line in string.gmatch(raw, "[^\r\n]+") do
+		local key, val = line:match("^([%w_]+)=(.*)$")
+		if key then
+			map[key] = val
+		end
+	end
+	return map
+end
+
 if fsOK then
 	saveConfig = function()
+		local encoded = {}
 		local lines = { "hsaim_config v2" }
 		for key, v in pairs(CONFIG) do
 			local enc = encodeValue(v)
 			if enc ~= nil then
+				encoded[key] = enc
 				table.insert(lines, key .. "=" .. enc)
 			end
 		end
+		for key, enc in pairs(encoded) do
+			MEM[key] = enc
+		end
+
+		local body = table.concat(lines, "\n")
+		local wrote = false
 		pcall(function()
-			writefile(CONFIG_FILE, table.concat(lines, "\n"))
+			writefile(CONFIG_FILE, body)
+			wrote = true
 		end)
+
+		-- some executors report success and write nothing, or write to a folder
+		-- that is wiped on the next execution: read it back and say so
+		local verified = false
+		if wrote and type(readfile) == "function" then
+			pcall(function()
+				local back = readfile(CONFIG_FILE)
+				verified = type(back) == "string" and #back > 0
+			end)
+		end
+		getgenv().hsaim_config_ok = verified
 	end
 
 	loadConfig = function()
-		local loaded = false
+		local fromFile = {}
 		pcall(function()
 			if type(isfile) == "function" and not isfile(CONFIG_FILE) then
 				return
 			end
-			local raw = readfile(CONFIG_FILE)
-			if type(raw) ~= "string" or #raw == 0 then
-				return
-			end
-			-- old layout: drop it, the aim toggles changed meaning
-			if not raw:match("^hsaim_config v2") then
-				return
-			end
-			for line in string.gmatch(raw, "[^\r\n]+") do
-				local key, val = line:match("^([%w_]+)=(.*)$")
-				if key and CONFIG[key] ~= nil then
-					local okDecode, decoded = pcall(decodeValue, CONFIG[key], val)
-					if okDecode and decoded ~= nil then
-						local range = CONFIG_RANGES[key]
-						if range and type(decoded) == "number" then
-							decoded = math.clamp(decoded, range[1], range[2])
-						end
-						CONFIG[key] = decoded
-						loaded = true
-					end
-				end
-			end
+			fromFile = parseConfig(readfile(CONFIG_FILE))
 		end)
+
+		-- file first, then the in-session copy on top: the copy is newer
+		local loaded = applyConfig(fromFile)
+		if applyConfig(MEM) then
+			loaded = true
+		end
 
 		-- reject junk from a hand-edited or truncated file
 		if CONFIG.AimMode ~= "Hold" and CONFIG.AimMode ~= "Toggle" then
@@ -153,14 +203,25 @@ if fsOK then
 		return loaded
 	end
 else
-	saveConfig = function() end
+	saveConfig = function()
+		local encoded = {}
+		for key, v in pairs(CONFIG) do
+			local enc = encodeValue(v)
+			if enc ~= nil then
+				encoded[key] = enc
+			end
+		end
+		for key, enc in pairs(encoded) do
+			MEM[key] = enc
+		end
+	end
 	loadConfig = function()
-		return false
+		return applyConfig(MEM)
 	end
 end
 
 local function scheduleSave()
-	if saveQueued or not fsOK then
+	if saveQueued then
 		return
 	end
 	saveQueued = true
@@ -169,7 +230,7 @@ local function scheduleSave()
 		saveConfig()
 	end
 	if task and task.delay then
-		task.delay(0.4, flush)
+		task.delay(0.25, flush)
 	else
 		flush()
 	end
@@ -1415,7 +1476,20 @@ local function collectDump()
 	add("executor: hookmetamethod=", tostring(isFn(hookmetamethod)), " rawmt=", tostring(isFn(getrawmetatable)), " setreadonly=", tostring(isFn(setreadonly)))
 	add("hooks live: namecall=", tostring(hookState.namecall), " mouse=", tostring(hookState.mouse), " canHook=", tostring(hookState.couldHook))
 	add("cursor api: mousemoverel=", tostring(isFn(mousemoverel)), " mousemoveabs=", tostring(isFn(mousemoveabs)), " clipboard=", tostring(isFn(setclipboard) or isFn(toclipboard)))
-	add("fs=", tostring(fsOK), " configLoaded=", tostring(configLoaded))
+	add("fs=", tostring(fsOK), " configLoaded=", tostring(configLoaded), " verified=", tostring(getgenv().hsaim_config_ok))
+	add("config file: exists=", tostring(type(isfile) == "function" and isfile(CONFIG_FILE) or "?"), " size=", tostring((function()
+		if type(readfile) ~= "function" then
+			return "?"
+		end
+		local ok, txt = pcall(readfile, CONFIG_FILE)
+		return (ok and type(txt) == "string") and #txt or "err"
+	end)()), " mem=", tostring((function()
+		local n = 0
+		for _ in pairs(MEM) do
+			n = n + 1
+		end
+		return n
+	end)()))
 	add("mouse: behavior=", tostring(UserInputService.MouseBehavior), " icon=", tostring(UserInputService.MouseIconEnabled))
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
@@ -1967,4 +2041,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v14 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "unsupported" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v15 loaded - aim, mouse aim, silent aim, esp, RSHIFT menu, menu Unload, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
