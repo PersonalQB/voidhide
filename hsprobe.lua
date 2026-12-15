@@ -259,6 +259,7 @@ local function buildUi()
 		Position = UDim2.new(0, 8, 0, 60),
 		BackgroundColor3 = BG,
 		BorderSizePixel = 0,
+		Active = false, -- never steal focus from the game's key handling
 	}, sg)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, root)
 	make("UIStroke", { Color = Color3.fromRGB(48, 48, 56), Thickness = 1 }, root)
@@ -323,8 +324,7 @@ local function buildUi()
 
 	closeBtn.MouseButton1Click:Connect(function()
 		sg.Enabled = false
-	end)
-	copyBtn.MouseButton1Click:Connect(function()
+	end)	copyBtn.MouseButton1Click:Connect(function()
 		local report = getgenv().hsprobe_report and getgenv().hsprobe_report() or ""
 		if report ~= "" and copyText(report) then
 			statusLabel.Text = string.format("copied %d chars", #report)
@@ -422,6 +422,11 @@ local function unload()
 	print("[hsprobe] unloaded")
 end
 getgenv().hsprobe_unload = unload
+getgenv().hsprobe_open = function()
+	if sg then
+		sg.Enabled = not sg.Enabled
+	end
+end
 
 buildUi()
 
