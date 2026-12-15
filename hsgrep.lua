@@ -29,9 +29,15 @@ local CONFIG = {
 	},
 	MaxReport = 140000, -- clipboard chokes past this on mobile
 	MaxHitsPerScriptPerTerm = 8,
-	YieldEvery = 15, -- decompile is the expensive part; breathe often
-	MaxSourcePerScript = 2000000, -- ignore absurd dumps
+	YieldEvery = 10, -- decompile is the expensive part; breathe often
+	MaxSourcePerScript = 400000, -- ignore absurd dumps; they also blow up memory
+	MaxDecompile = 400, -- hard cap: 42k decompiles crashes mobile executors
 	PathFilter = nil, -- e.g. "weapon" to only decompile scripts whose path matches
+	-- paths containing any of these get the decompile budget first
+	PathTerms = {
+		"weapon", "gun", "arms", "shoot", "bullet", "combat", "aim",
+		"ray", "camera", "mouse", "tool", "hit", "damage",
+	},
 	ShowLines = 20, -- report lines kept per term in the panel (clipboard keeps all)
 }
 
@@ -269,21 +275,49 @@ local function run()
 		table.insert(terms, t:lower())
 	end
 
-	-- collect targets first so the bar has a real denominator
-	local targets = {}
+	-- collect candidates in two buckets: name/path looks combat-related, and the rest
+	-- decompiling all 42k modulescript instakills a mobile executor, so the
+	-- interesting paths get the budget and the rest only fill the remainder
+	local priority, rest = {}, {}
+	local pathTerms = CONFIG.PathTerms
+	local filter = CONFIG.PathFilter and CONFIG.PathFilter:lower() or nil
 	for _, inst in ipairs(game:GetDescendants()) do
 		local kind = inst.ClassName
 		if (kind == "LocalScript" or kind == "ModuleScript") and not isSelf(inst) then
-			if CONFIG.PathFilter then
-				if inst:GetFullName():lower():find(CONFIG.PathFilter:lower(), 1, true) then
-					table.insert(targets, inst)
-				end
+			local path = inst:GetFullName()
+			local lp = path:lower()
+			local hot = false
+			if filter and lp:find(filter, 1, true) then
+				hot = true
 			else
-				table.insert(targets, inst)
+				for _, t in ipairs(pathTerms) do
+					if lp:find(t, 1, true) then
+						hot = true
+						break
+					end
+				end
 			end
+			table.insert(hot and priority or rest, inst)
 		end
 	end
 	task.wait()
+
+	local targets = {}
+	local prioUsed = 0
+	for _, inst in ipairs(priority) do
+		if #targets >= CONFIG.MaxDecompile then
+			break
+		end
+		table.insert(targets, inst)
+		prioUsed = prioUsed + 1
+	end
+	for _, inst in ipairs(rest) do
+		if #targets >= CONFIG.MaxDecompile then
+			break
+		end
+		table.insert(targets, inst)
+	end
+	priority, rest = nil, nil
 
 	local total = #targets
 	local hits = {} -- term -> { {path=, line=, code=} }
@@ -341,7 +375,7 @@ local function run()
 	end
 
 	-- build one clipboard report, grouped by term
-	local out = { string.format("hsgrep: %d targets, %d readable, %d matched, source=%s", total, readable, matched, mode) }
+	local out = { string.format("hsgrep: %d targets (%d priority, cap %d), %d readable, %d matched, source=%s", total, prioUsed, CONFIG.MaxDecompile, readable, matched, mode) }
 	local truncated = false
 	local size = #out[1]
 	for _, t in ipairs(terms) do
@@ -382,13 +416,13 @@ local function run()
 	end
 
 	if outLabel then
-		outLabel.Text = string.format("done: %d targets, %d readable, %d matched\nsource=%s\ncopied=%s saved=%s%s",
-			total, readable, matched, mode, tostring(copied), tostring(saved), truncated and "\ntruncated" or "")
+		outLabel.Text = string.format("done: %d targets (%d priority), %d readable, %d matched\nsource=%s\ncopied=%s saved=%s%s",
+			total, prioUsed, readable, matched, mode, tostring(copied), tostring(saved), truncated and "\ntruncated" or "")
 	end
 	if statusLabel then
 		statusLabel.Text = copied and "done - report in clipboard" or "done - tap copy"
 	end
-	print("[hsgrep] done: " .. tostring(total) .. " targets, " .. tostring(matched) .. " matched, copied=" .. tostring(copied) .. " saved=" .. tostring(saved))
+	print("[hsgrep] done: " .. tostring(total) .. " targets (" .. tostring(prioUsed) .. " priority), " .. tostring(matched) .. " matched, copied=" .. tostring(copied) .. " saved=" .. tostring(saved))
 	print(report)
 end
 
