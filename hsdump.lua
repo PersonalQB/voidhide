@@ -22,6 +22,7 @@ local CONFIG = {
 	UnloadKey = Enum.KeyCode.End,
 	MaxCopy = 120000, -- chars; clipboard chokes past this on mobile
 	Preview = 40, -- lines shown per hit
+	MaxList = 300, -- rows rendered at once; this game has 42k modulescripts
 	ScanRemotes = true, -- also list RemoteEvents / RemoteFunctions under ReplicatedStorage
 }
 
@@ -271,12 +272,18 @@ local function rebuildList()
 	local y = 0
 	local shown = 0
 	local scanned = 0
+	local capped = false
 	for _, e in ipairs(entries) do
 		scanned = scanned + 1
 		if scanned % 8 == 0 then
 			task.wait()
 		end
 		if matches(e, needle) then
+			-- never build more than MaxList buttons: 42k gui rows locks mobile
+			if shown >= CONFIG.MaxList then
+				capped = true
+				break
+			end
 			shown = shown + 1
 			table.insert(hits, e)
 			local btn = make("TextButton", {
@@ -310,7 +317,11 @@ local function rebuildList()
 		end
 	end
 	listScroll.CanvasSize = UDim2.fromOffset(0, y + 8)
-	setStatus(string.format("%d / %d entries", shown, #entries), DIM)
+	if capped then
+		setStatus(string.format("%d shown of %d matches, capped at %d - search to narrow", shown, #entries, CONFIG.MaxList), ACCENT)
+	else
+		setStatus(string.format("%d / %d entries", shown, #entries), DIM)
+	end
 end
 
 local function search()

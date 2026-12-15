@@ -3,7 +3,7 @@
 Working file: `hsdump.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor)
 Last reviewed: 2026-12-15 (RightControl keybind + yield pass)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=4"))()`
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=5"))()`
 
 > **Keep this file updated.** Every change to `hsdump.lua` must update the Done log, Good/Bad and backlog here so the next session has context.
 
@@ -106,6 +106,7 @@ Client-side script browser for roblox games. Lists every `LocalScript` / `Module
 10. Handle clipboard failure by showing a selectable TextBox path.
 
 ### Done log (newest first)
+- **2026-12-15** — `MaxList` cap (300 rows): Hoodside replicates 42,570 ModuleScripts; building a button per entry locked mobile. `rebuildList` now stops at `CONFIG.MaxList` and the status reads `shown N of M matches, capped`. Version `?v=5`.
 - **2026-12-15** — Scan progress: thin `progressBar`/`progressFill` under the status text in the top bar, `setProgress(done,total)` shows `scanning... n/total (pct)`, hides when done. `setProgress` forward-declared so `scan()` can call it. Version `?v=4`.
 - **2026-12-15** — Fixed panel never appearing: `build()` now creates the `ScreenGui` with `Enabled = false` so the auto-open `open()` toggle turns it **on** instead of off. Version `?v=3`.
 - **2026-12-15** — Keybind `F7` → `RightControl`; `scan()` yields every `ScanBatch`; `rebuildList()` yields every 8; `search()` yields every 4 scripts; `CONFIG.ScanYield`/`ScanBatch` added.
