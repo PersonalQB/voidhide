@@ -2,7 +2,7 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (head-chance + sticky-pick fix + dead-detection fix pass)
+Last reviewed: 2026-12-15 (probe-confirmed shot path + silent-aim ray gating)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=28"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -31,7 +31,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 |---|---|
 | Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
 | Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
-| Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. |
+| Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. |
 | ESP | `Highlight` chams (AlwaysOnTop) + BillboardGui name + HP bar, refreshed every 0.15s, green→red by health. |
 | Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
 | Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
@@ -43,11 +43,11 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Current ownership / usage
 
 - Primary use: **Mouse Aim** on a mobile executor against a game that owns its camera (`CameraType.Scriptable`, `MouseBehavior.LockCenter`, cursor pinned to center, ADS swaps camera to third-person shoulder).
-- `Silent Aim` ON by default (harmless if the game never reads those rays; needed if it does).
+- `Silent Aim` ON by default; the game was probe-confirmed to build shots from `workspace:Raycast`, so it is the feature that matters — visual aim is the fallback.
 - `Wall Check` OFF is the user's usual setting; `Near Ignore 0`.
 - Menu key `RSHIFT`, aim key user-bound (`X`), aim mode `Toggle`.
 - User's typical config: `Smoothness 30`, `Prediction 0`, `Near Ignore 0`, `Aim Part Random`, `Head Chance 40–60`, `Target Pick Distance`.
-- `voidhide.lua` is unrelated; `hsdump.lua` is the companion script browser.
+- `voidhide.lua` is unrelated; companion diagnostics: `hsdump.lua` (script browser), `hsgrep.lua` (headless source grep), `hsprobe.lua` (runtime shot-path probe — the one that answered the question).
 
 ---
 
@@ -91,6 +91,9 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Target picking**: `Distance`/`Health` no longer shadowed by sticky lock (15% hysteresis), random part per engagement, `Head Chance` slider with max 2 head picks in a row.
 - **Defensive scan**: per-player `pcall`, part-parent checks, guarded raycast, guarded collision velocity read, dead detection by `Humanoid:GetState() == Dead` (tolerates custom health systems that zero Health on hit).
 - **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
+- **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
+- **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
+- **Shot path measured, not guessed**: a purpose-built probe (`hsprobe.lua`) counted live engine calls; no decompiling needed (decompiling 42,570 ModuleScripts crashed the mobile client twice).
 
 ---
 
@@ -132,21 +135,22 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Priority backlog (next tasks)
 
 ### Immediate
-1. **Run `hsdump` on Hoodside** and read how shots are built (`ScreenPointToRay`, `Raycast`, `FireServer` remotes). Decide whether silent aim actually hooks the right path or the mouse feedback loop is all that matters.
-2. **Verify config persistence on user's mobile executor** (F8 dump `config file:` line after a change + reload). If file write is dead, tell user config is memory-only across reloads and add a clipboard export/import as fallback.
-3. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
+1. **Live silent-aim test on Hoodside**: `Visual Aim` off, silent on, shoot at a player off-cursor. If misses, loosen `SilentRayMaxOrigin` (12 → 25) and/or add gated/spoofed ray counters to the F8 dump.
+2. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after v28's ray gate.
+3. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
+4. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
 
 ### Aim tuning
-4. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
-5. Per-weapon/ADS sensitivity profiles; reset `mouseGain` on FOV change already exists — extend to known weapon changes if needed.
-6. Manual `MaxDistance` slider.
-7. Optional aim smoothing key or hold behavior on mobile touch.
+5. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
+6. Per-weapon/ADS sensitivity profiles; reset `mouseGain` on FOV change already exists — extend to known weapon changes if needed.
+7. Manual `MaxDistance` slider.
+8. Optional aim smoothing key or hold behavior on mobile touch.
 
 ### Robustness
-8. Silent aim fallback: detect when game's metatable is replaced or hooks are dead and surface in HUD (`hook dead`).
-9. `randomPart`/`headStreak` per-player cap option.
-10. Add a tiny Lua syntax checker script in repo (proper tokenizer) to replace temp `luacheck.py`.
-11. `unload` on `game:GetService("Players").LocalPlayer.CharacterRemoving`? (not needed unless issues).
+9. Silent aim fallback: detect when game's metatable is replaced or hooks are dead and surface in HUD (`hook dead`).
+10. `randomPart`/`headStreak` per-player cap option.
+11. Repo syntax check script (`luaparser` one-liner is currently ad-hoc).
+12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
 
 ### Done log (newest first)
 - **2026-12-15** — Silent aim gated to shot-shaped rays (`looksLikeShot`: magnitude ≥1, `|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` = 12 studs of camera); `ScreenPointToRay`/`ViewportPointToRay` spoof only for points within 160px of viewport center; `SpoofMouseLocation` off by default. Fixes aim hooks hijacking Hoodside's ~25k movement raycasts. Version `v28`.
@@ -175,5 +179,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - Use tabs, `pcall` around engine reads, comments explain why.
 - `Reload` fetches raw GitHub with a cache-buster query; the `?v=N` in the loadstring is only CDN cache-busting, the script's own version is the `print("[hsaim] vNN loaded...")` string. Bump it on every push.
 - `voidhide.lua` and `voidhide-status.md` are separate; do not edit unless asked.
-- Companion tool: `hsdump.lua` / `hsdump-status.md`.
+- Companion tools: `hsdump.lua` (script browser, `+hsdump-status.md`), `hsgrep.lua` (headless source grep, `+hsgrep-status.md`), `hsprobe.lua` (runtime call probe, `+hsprobe-status.md`).
+- **Do not decompile this game to answer questions.** It replicates ~42,570 ModuleScripts; `hsdump`/`hsgrep` both crashed the mobile client on a full sweep. `hsprobe` answered the shot-path question in one session with no decompiling — reach for it first.
+- Probe findings (2026-12-15): shots = `workspace:Raycast(cameraPos, aimDir, params)`; `Remotes.Event` fired with no args; `Remotes.WeaponRemotes.Select` for weapon switch; `ViewportPointToRay` only at viewport corners; `GetMouseLocation` heavy for UI.
+- Lua syntax is checked with `luaparser` (`python -c "from luaparser import ast; ast.parse(open('hsaim.lua').read())"`) before every push.
 - Config format: `hsaim_config v2` header, `key=value` lines, booleans `true/false`, enums `enum:KeyCode:Name`, strings raw. Add new persisted keys to `CONFIG` and `CONFIG_RANGES` if numeric; update defaults in this doc.
