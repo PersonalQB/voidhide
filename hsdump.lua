@@ -116,10 +116,14 @@ end
 local entries = {}
 local entryByKey = {}
 
+-- forward declaration: the scan loop runs before the gui exists
+local setProgress = function() end
+
 local function scan()
 	entries = {}
 	entryByKey = {}
 	local all = game:GetDescendants()
+	local total = #all
 	local n = 0
 	for _, inst in ipairs(all) do
 		local kind = inst.ClassName
@@ -138,9 +142,11 @@ local function scan()
 		-- yielding keeps the client alive on big maps; without it the first
 		-- scan freezes the main thread long enough for the game to disconnect
 		if CONFIG.ScanYield and n % CONFIG.ScanBatch == 0 then
+			setProgress(n, total)
 			task.wait()
 		end
 	end
+	setProgress(total, total)
 	table.sort(entries, function(a, b)
 		return a.path < b.path
 	end)
@@ -172,6 +178,8 @@ local codeLabel
 local statusLabel
 local searchBox
 local infoLabel
+local progressBar
+local progressFill
 
 local current = nil
 
@@ -180,6 +188,21 @@ local function setStatus(txt, color)
 		statusLabel.Text = txt
 		statusLabel.TextColor3 = color or DIM
 	end
+end
+
+-- scan progress: thin bar under the status text + "n/total (pct)" in it
+setProgress = function(done, total)
+	if not progressBar then
+		return
+	end
+	-- hide on completion so the bar does not sit full forever
+	if not total or total <= 0 or done >= total then
+		progressBar.Visible = false
+		return
+	end
+	progressBar.Visible = true
+	progressFill.Size = UDim2.fromScale(done / total, 1)
+	setStatus(string.format("scanning... %d/%d (%d%%)", done, total, math.floor(done / total * 100)), ACCENT)
 end
 
 local function showSource(e)
@@ -415,6 +438,19 @@ local function build()
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	}, bar)
+
+	progressBar = make("Frame", {
+		Size = UDim2.new(1, -420, 0, 3),
+		Position = UDim2.fromOffset(100, 27),
+		BackgroundColor3 = Color3.fromRGB(40, 40, 48),
+		BorderSizePixel = 0,
+		Visible = false,
+	}, bar)
+	progressFill = make("Frame", {
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+	}, progressBar)
 
 	local function barButton(text, x, w, onClick, color)
 		local b = make("TextButton", {

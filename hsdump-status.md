@@ -3,7 +3,7 @@
 Working file: `hsdump.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor)
 Last reviewed: 2026-12-15 (RightControl keybind + yield pass)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=3"))()`
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=4"))()`
 
 > **Keep this file updated.** Every change to `hsdump.lua` must update the Done log, Good/Bad and backlog here so the next session has context.
 
@@ -60,6 +60,7 @@ Client-side script browser for roblox games. Lists every `LocalScript` / `Module
 ## Good
 
 - **Yielded scan/search/rebuild**: fixed the mobile freeze/disconnect that followed the first F7 report — main-thread work is batched (`ScanBatch 150`, 8 per list, 4 per search).
+- **Scan progress bar**: top bar shows `scanning... n/total (pct)` plus a fill bar; hidden once the scan finishes. Search/rebuild still have no progress indicator.
 - **Source access tries every common executor API** and surfaces which one worked in the status line (`source=decompile` / `getscriptbytecode` / `unavailable`).
 - **Remote listing**: gives names/paths even when no decompiler exists.
 - **Clipboard copy** with three fallbacks and a size cap; visible `copied N chars` / `no clipboard` feedback.
@@ -105,6 +106,7 @@ Client-side script browser for roblox games. Lists every `LocalScript` / `Module
 10. Handle clipboard failure by showing a selectable TextBox path.
 
 ### Done log (newest first)
+- **2026-12-15** — Scan progress: thin `progressBar`/`progressFill` under the status text in the top bar, `setProgress(done,total)` shows `scanning... n/total (pct)`, hides when done. `setProgress` forward-declared so `scan()` can call it. Version `?v=4`.
 - **2026-12-15** — Fixed panel never appearing: `build()` now creates the `ScreenGui` with `Enabled = false` so the auto-open `open()` toggle turns it **on** instead of off. Version `?v=3`.
 - **2026-12-15** — Keybind `F7` → `RightControl`; `scan()` yields every `ScanBatch`; `rebuildList()` yields every 8; `search()` yields every 4 scripts; `CONFIG.ScanYield`/`ScanBatch` added.
 - **2026-12-15** — Added `hsdump-status.md` (this file).
