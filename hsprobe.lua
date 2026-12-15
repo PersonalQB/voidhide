@@ -194,6 +194,13 @@ local function installHooks()
 				if typeof(self) == "Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
 					recordRemote(safePath(self), args)
 				end
+			elseif name == "Raycast" then
+				record(name, args)
+				-- ground/stair checks point almost straight down; shots do not
+				local dir = args[2]
+				if typeof(dir) == "Vector3" and math.abs(dir.Unit.Y) < 0.9 then
+					record("Raycast(aim-ish)", args)
+				end
 			else
 				record(name, args)
 			end
@@ -347,6 +354,10 @@ local function buildReport()
 		table.insert(out, "== remotes fired (path xcount)")
 		for _, path in ipairs(remoteOrder) do
 			table.insert(out, string.format("   %s x%d", path, remotes[path]))
+			local key = "remote:" .. path
+			for _, s in ipairs(samples[key] or {}) do
+				table.insert(out, "      " .. s)
+			end
 		end
 		if remoteDropped > 0 then
 			table.insert(out, string.format("   (%d more remotes over cap)", remoteDropped))
