@@ -792,7 +792,7 @@ local function clearEsp()
 	end
 end
 
--- Quiet tag palette: near-neutral card, one muted semantic ramp for health.
+-- Quiet tag palette: no backdrop, one muted semantic ramp for health.
 -- Green -> amber -> red only when the value actually means something.
 local function healthColor(frac)
 	local healthy = Color3.fromRGB(96, 208, 164)
@@ -816,64 +816,38 @@ local function makeEsp(plr, char, head)
 
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "hsaim_tag"
-	bb.Size = UDim2.fromOffset(140, 48)
+	bb.Size = UDim2.fromOffset(120, 58)
 	bb.StudsOffset = Vector3.new(0, 2.2, 0)
 	bb.AlwaysOnTop = true
 	bb.LightInfluence = 0
 	bb.Adornee = head
 	bb.Parent = head
 
-	-- compact dark card: name on top, slim bar in the middle, HP bottom-left
-	local card = Instance.new("Frame")
-	card.Name = "card"
-	card.Size = UDim2.fromScale(1, 1)
-	card.BackgroundColor3 = Color3.fromRGB(16, 18, 22)
-	card.BackgroundTransparency = 0.2
-	card.BorderSizePixel = 0
-	card.Parent = bb
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 6)
-	corner.Parent = card
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(255, 255, 255)
-	stroke.Transparency = 0.9
-	stroke.Thickness = 1
-	stroke.Parent = card
-
+	-- no card: name centered on top, vertical health bar on the left side,
+	-- HP number tucked under the bottom of the bar
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "name"
-	lbl.Position = UDim2.fromOffset(8, 4)
-	lbl.Size = UDim2.new(1, -16, 0, 16)
+	lbl.Position = UDim2.fromOffset(0, 0)
+	lbl.Size = UDim2.new(1, 0, 0, 16)
 	lbl.BackgroundTransparency = 1
 	lbl.Font = Enum.Font.GothamMedium
 	lbl.TextSize = 13
-	lbl.TextColor3 = Color3.fromRGB(236, 238, 242)
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.fromRGB(240, 242, 245)
+	lbl.TextStrokeTransparency = 0.45
+	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	lbl.TextXAlignment = Enum.TextXAlignment.Center
 	lbl.TextTruncate = Enum.TextTruncate.AtEnd
 	lbl.Text = plr.Name
-	lbl.Parent = card
-
-	local hpLbl = Instance.new("TextLabel")
-	hpLbl.Name = "hp"
-	hpLbl.Position = UDim2.fromOffset(8, 30)
-	hpLbl.Size = UDim2.new(1, -16, 0, 14)
-	hpLbl.BackgroundTransparency = 1
-	hpLbl.Font = Enum.Font.GothamMedium
-	hpLbl.TextSize = 12
-	hpLbl.TextColor3 = Color3.fromRGB(158, 163, 171)
-	hpLbl.TextXAlignment = Enum.TextXAlignment.Left
-	hpLbl.Text = ""
-	hpLbl.Parent = card
+	lbl.Parent = bb
 
 	local track = Instance.new("Frame")
 	track.Name = "bar"
-	track.Position = UDim2.fromOffset(8, 24)
-	track.Size = UDim2.new(1, -16, 0, 4)
-	track.BackgroundColor3 = Color3.fromRGB(48, 52, 59)
+	track.Position = UDim2.fromOffset(18, 18)
+	track.Size = UDim2.fromOffset(4, 28)
+	track.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
+	track.BackgroundTransparency = 0.35
 	track.BorderSizePixel = 0
-	track.Parent = card
+	track.Parent = bb
 
 	local trackCorner = Instance.new("UICorner")
 	trackCorner.CornerRadius = UDim.new(0, 2)
@@ -881,6 +855,8 @@ local function makeEsp(plr, char, head)
 
 	local fill = Instance.new("Frame")
 	fill.Name = "fill"
+	fill.AnchorPoint = Vector2.new(0, 1)
+	fill.Position = UDim2.fromScale(0, 1)
 	fill.Size = UDim2.fromScale(1, 1)
 	fill.BackgroundColor3 = Color3.fromRGB(96, 208, 164)
 	fill.BorderSizePixel = 0
@@ -889,6 +865,20 @@ local function makeEsp(plr, char, head)
 	local fillCorner = Instance.new("UICorner")
 	fillCorner.CornerRadius = UDim.new(0, 2)
 	fillCorner.Parent = fill
+
+	local hpLbl = Instance.new("TextLabel")
+	hpLbl.Name = "hp"
+	hpLbl.Position = UDim2.fromOffset(0, 46)
+	hpLbl.Size = UDim2.fromOffset(38, 12)
+	hpLbl.BackgroundTransparency = 1
+	hpLbl.Font = Enum.Font.GothamMedium
+	hpLbl.TextSize = 11
+	hpLbl.TextColor3 = Color3.fromRGB(214, 218, 224)
+	hpLbl.TextStrokeTransparency = 0.5
+	hpLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	hpLbl.TextXAlignment = Enum.TextXAlignment.Center
+	hpLbl.Text = ""
+	hpLbl.Parent = bb
 
 	return { char = char, hl = hl, bb = bb, lbl = lbl, hpLbl = hpLbl, barFill = fill }
 end
@@ -943,7 +933,7 @@ local function updateEsp()
 
 			e.lbl.Text = plr.Name
 			e.hpLbl.Text = tostring(math.ceil(hp))
-			e.barFill.Size = UDim2.fromScale(frac, 1)
+			e.barFill.Size = UDim2.fromScale(1, frac)
 			e.barFill.BackgroundColor3 = col
 			e.hl.FillColor = col
 			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
@@ -2626,4 +2616,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v31 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v32 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

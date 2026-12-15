@@ -2,8 +2,8 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (vehicle pass-through + redesigned quiet ESP)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=31"))()`
+Last reviewed: 2026-12-15 (vehicle pass-through + no-backdrop vertical-bar ESP)
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=32"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 
@@ -33,7 +33,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 | Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
 | Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
 | Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. |
-| ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + compact dark BillboardGui card (140×48): Gotham name on top, 4px horizontal health bar, HP number bottom-left; muted mint→amber→coral health ramp, refreshed every 0.15s. |
+| ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + no-backdrop BillboardGui (120×58): centered Gotham name on top, 4×28 vertical health bar on the left side (fills bottom-up), HP number under the bar; muted mint→amber→coral health ramp, refreshed every 0.15s. |
 | Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
 | Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
 | Config | `hsaim_config.txt` (`hsaim_config v2` line format, enums as `enum:KeyCode:Name` via `tostring`), plus in-session memory cache `getgenv().hsaim_mem`. Debounced 0.25s autosave. |
@@ -156,6 +156,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
 
 ### Done log (newest first)
+- **2026-12-15** — ESP back to no backdrop: removed card Frame/UICorner/UIStroke, vertical 4×28 health bar on the left filling bottom-up, HP number bottom of bar, name centered top. Version `v32`.
 - **2026-12-15** — ESP tag layout: card 140×48, name top full-width, 4px bar middle, HP number bottom-left. Version `v31`.
 - **2026-12-15** — ESP redesign (unslop direction: quiet chrome, one semantic color ramp): subtle 0.84-transparency Highlight chams, dark neutral card with hairline stroke + 6px radius, GothamMedium name (13) + muted HP figure (12) + 4px health bar; name no longer colored by HP. Version `v30`.
 - **2026-12-15** — In-car silent aim: vehicle lookup (`Humanoid.SeatPart`, character parent, hit-seat occupant fallback), cloned `RaycastParams` excluding the target's vehicle on the redirected shot and wall check, silent aim uses live `targetPos` instead of `smoothPos`, F8 dump `silent:` counters. Version `v29`.
