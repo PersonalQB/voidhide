@@ -1,0 +1,163 @@
+# hsaim — Project Status
+
+Working file: `hsaim.lua` (single file, no build step, no deps)
+Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
+Last reviewed: 2026-12-15 (head-chance + sticky-pick fix + dead-detection fix pass)
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=27"))()`
+
+> **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
+
+---
+
+## What it is
+
+Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas), silent aim (namecall / index hooks), ESP chams + name/HP tags, menu with autosaving config.
+
+| Feature | What it does |
+|---|---|
+| Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
+| Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
+| Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. |
+| ESP | `Highlight` chams (AlwaysOnTop) + BillboardGui name + HP bar, refreshed every 0.15s, green→red by health. |
+| Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
+| Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
+| Config | `hsaim_config.txt` (`hsaim_config v2` line format, enums as `enum:KeyCode:Name` via `tostring`), plus in-session memory cache `getgenv().hsaim_mem`. Debounced 0.25s autosave. |
+| Lifecycle | `RightShift` menu, menu `Unload` + `Reload (fetch latest)` buttons, `END` key unload, `getgenv().hsaim_unload()`, `getgenv().hsaim_reload(url)`. |
+
+---
+
+## Current ownership / usage
+
+- Primary use: **Mouse Aim** on a mobile executor against a game that owns its camera (`CameraType.Scriptable`, `MouseBehavior.LockCenter`, cursor pinned to center, ADS swaps camera to third-person shoulder).
+- `Silent Aim` ON by default (harmless if the game never reads those rays; needed if it does).
+- `Wall Check` OFF is the user's usual setting; `Near Ignore 0`.
+- Menu key `RSHIFT`, aim key user-bound (`X`), aim mode `Toggle`.
+- User's typical config: `Smoothness 30`, `Prediction 0`, `Near Ignore 0`, `Aim Part Random`, `Head Chance 40–60`, `Target Pick Distance`.
+- `voidhide.lua` is unrelated; `hsdump.lua` is the companion script browser.
+
+---
+
+## File map (section order in hsaim.lua)
+
+1. Header comment
+2. Services + `getgenv().hsaim_loaded` guard
+3. `CONFIG` table — all persisted settings and their defaults
+4. Config persistence: `CONFIG_RANGES`, `encodeValue` / `decodeValue` (enum via `tostring`, no `EnumType.Name`), `enumParts`, `MEM` in-session cache (`getgenv().hsaim_mem`), `applyConfig`, `parseConfig`, `saveConfig` (per-value pcall, read-back verify, `getgenv().hsaim_config_ok`), `loadConfig` (file then memory on top, junk validation), `scheduleSave` (0.25s debounce)
+5. `configLoaded` + startup load
+6. GUI helpers (`make`, `drawGui`: FOV ring frame + stroke, HUD label)
+7. Aim helpers: `isCenterMode`, `realMouseLocation` (`internalRef` guard), `referencePoint`
+8. Aim part picking: `randomPart` (weak table), `headStreak`, `bodyPart`, `headPart`, `rollPart`
+9. `isDead` (Humanoid `Dead` state first, health only as fallback), `resolve` (filters self, dead, team, 3D range, screen FOV ring, optional wall ray)
+10. Aim state: `aiming`, `toggled`, `locked`, `aimCFrame`, `smoothPos`, `lastTargetPart`, `AIM_POS_STABILIZE = 28`
+11. Silent state: `silentPos`, `silentPart`, `silentScreen`, `internalRay`, `hookState`, `setMouseHook` placeholder
+12. `scoreFor`, `getTarget` (sticky: Screen = early return, Distance/Health = 15% hysteresis candidate; per-player `pcall` via `safeResolve`/`safeResolveWide`; `randomPart` reset on new target / no target)
+13. ESP: `clearEsp`, `makeEsp`, `updateEsp`
+14. `aimCamera` (camera fallback: screen offset → yaw/pitch, far snap, angle clamp 0.75 rad per frame)
+15. `steerMouse` (mouse aim: feedback loop, adaptive `mouseGain` 0.06–3, distance-aware `tolPx` dead zone, sub-pixel accumulator `mAccX/mAccY`, camera FOV/type change resets gain, stall detector falls back after ~90 frames)
+16. `render(dt)` — target resolve, smoothPos filter, aim write, silent point + `silentScreen`, `setMouseHook`, FOV ring, HUD text, ESP refresh
+17. Menu: colors, `buildMenu` (rows: Aim Mode, FOV Mode, Target Pick, Aim Part, toggles Wall Check / Team Check / Sticky Lock / Snap Aim / Silent Aim / Visual Aim / Mouse Aim / ESP / FOV Ring / HUD, binds Aim Key / Menu Key, sliders FOV / Smoothness / Prediction / Near Ignore / Head Chance, buttons Reload + Unload), bind capture, drag, touch
+18. `overMenu`, input: `isAimInput`, `unload` forward declaration
+19. `dumpInfo` / `collectDump` / `buildDebug` — `F8` on-screen debug panel with `copy` (clipboard via `setclipboard`/`toclipboard`/`writeclipboard`), `getgenv().hsaim_dump`
+20. `inputBeganConn` (F8, MenuKey, UnloadKey ungated by `processed`, aim input), `inputEndedConn`, `focusConn`
+21. Silent aim hooks: `restoreHooks`, `__namecall` wrapper (pass-through unless silent active; methods list), lazy `__index` wrapper for `Mouse` fields, `setMouseHook` real implementation, install/restore
+22. `unload` (save config, restore hooks, reset state, unbind render, disconnect, destroy GUIs incl. debug)
+23. `getgenv().hsaim_unload`, `getgenv().hsaim_reload` (`SELF_URL`, `pickRequest` fallbacks `request`/`http_request`/`syn.request`/`http.request`, watchdog 9s, fetch BEFORE unload, `loadstring` then run)
+24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`v21`), initial ESP build
+
+---
+
+## Good
+
+- **Camera ownership fixed.** `aimCFrame` is authoritative; game rewrites cannot erase the lock.
+- **Mouse aim feedback loop works on camera-owning games.** Adaptive gain, overshoot/stall detection, gain reset on ADS camera/FOV swap, distance-aware tolerance + sub-pixel accumulation so long range does not park several pixels off.
+- **Silent aim hooks are lazy and restorable**: `__index` installed only while `SilentAim` on, `__namecall` always installed; `restoreHooks` on unload; `internalRay` bypasses own wall-check raycast.
+- **Config now actually saves** (was silently throwing on `EnumType.Name` every flush). `tostring`-based enum encoding, per-value pcall, read-back verification, in-session cache surviving `Reload`, file→memory merge order.
+- **Reload cannot brick the session**: fetch before unload, multiple HTTP entry points, 9s watchdog, visible failure text, button resets.
+- **Unload reachable on mobile**: menu `Unload`/`Reload` buttons; `END` also works regardless of `processed`.
+- **Target picking**: `Distance`/`Health` no longer shadowed by sticky lock (15% hysteresis), random part per engagement, `Head Chance` slider with max 2 head picks in a row.
+- **Defensive scan**: per-player `pcall`, part-parent checks, guarded raycast, guarded collision velocity read, dead detection by `Humanoid:GetState() == Dead` (tolerates custom health systems that zero Health on hit).
+- **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
+
+---
+
+## Bad / known issues
+
+### Aim correctness
+- **Long range still limited by the game's own spread and damage falloff.** Controller chases sub-pixel error; random cone spread cannot be compensated client-side.
+- **`Aim Part = Random` streak cap is global (2), not per-target.** After two heads, next target forced body even if chance is 100%.
+- **`Head Chance` only affects `Random` mode** — `Head`/`Body` are absolute.
+- **Sticky hysteresis threshold 15% is hardcoded**; may need tuning per game.
+- **`smoothPos` filter (`AIM_POS_STABILIZE = 28`)** still lags fast strafers slightly; `Prediction` is the only lead lever.
+- **`Visual Aim` camera fallback** still centers target on viewport center, not cursor. Only matters if `Mouse Aim` off or ignored.
+- **Mouse aim can still oscillate** on very high in-game sensitivity; gain floor is 0.06 and auto-corrects, but no manual strength slider.
+- **Relative mouse moves behave differently when the game hides/locks cursor** vs. when it is free; `steerMouse` does not check `MouseBehavior` before injecting.
+- **No per-weapon config profiles.**
+
+### Silent aim
+- **Only helps if the game derives shots from client-side rays / `mouse.*` / `Camera.CFrame`.** Server-authoritative hit validation or server-side ray origins cannot be redirected by these hooks.
+- **`__namecall` hook is always installed** (needed for `GetMouseLocation` spoof); if the executor restores metatable or game replaces it, silent aim silently stops working until reload.
+- **Not verified against a real game dump yet** — `hsdump` exists for exactly this; pending user dump.
+
+### Config / lifecycle
+- **Mobile executor file persistence is unverified** (`config file: exists= size=` in F8 dump). If it writes to a per-session folder, only the in-session `MEM` cache restores; settings are lost on rejoin.
+- **`Reload` depends on `game:HttpGet`/`request` inside a running script**; some mobile executors block it (button shows `reload failed: fetch failed`).
+- **`hsaim_mem` lives in `getgenv()`** — if the executor wipes `getgenv` or uses a different global env per execution, memory cache is gone.
+- **Config file has no schema version migration beyond rejecting non-v2 header.**
+- **`MaxDistance` not exposed in UI** (1500 studs hardcoded default).
+- **`AimPart` head-fallback logic duplicates** in `rollPart`/`headPart`/`bodyPart`.
+
+### Code structure
+- **Single file ~2k lines**, menu builder and render loop share many top-level locals.
+- **Magic numbers**: `AIM_POS_STABILIZE`, 15% hysteresis, `maxStep 90`, `mStuck 90`, `tolPx` half stud, 9s reload watchdog.
+- **No automated Lua syntax check** in repo; only the temp crude block checker.
+- **`F8` dump references `MEM`/`CONFIG_FILE`** from outer scope; keep names stable if refactoring config.
+
+---
+
+## Priority backlog (next tasks)
+
+### Immediate
+1. **Run `hsdump` on Hoodside** and read how shots are built (`ScreenPointToRay`, `Raycast`, `FireServer` remotes). Decide whether silent aim actually hooks the right path or the mouse feedback loop is all that matters.
+2. **Verify config persistence on user's mobile executor** (F8 dump `config file:` line after a change + reload). If file write is dead, tell user config is memory-only across reloads and add a clipboard export/import as fallback.
+3. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
+
+### Aim tuning
+4. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
+5. Per-weapon/ADS sensitivity profiles; reset `mouseGain` on FOV change already exists — extend to known weapon changes if needed.
+6. Manual `MaxDistance` slider.
+7. Optional aim smoothing key or hold behavior on mobile touch.
+
+### Robustness
+8. Silent aim fallback: detect when game's metatable is replaced or hooks are dead and surface in HUD (`hook dead`).
+9. `randomPart`/`headStreak` per-player cap option.
+10. Add a tiny Lua syntax checker script in repo (proper tokenizer) to replace temp `luacheck.py`.
+11. `unload` on `game:GetService("Players").LocalPlayer.CharacterRemoving`? (not needed unless issues).
+
+### Done log (newest first)
+- **2026-12-15** — `Head Chance` slider for `Aim Part = Random`, max 2 head picks in a row (anti pattern detection).
+- **2026-12-15** — Sticky lock no longer overrides `Distance`/`Health` pick: 15% hysteresis; `scoreFor` helper.
+- **2026-12-15** — Dead detection by `Humanoid:GetState() == Dead`; `isDead`; per-player `pcall`, guarded part/velocity/raycast so one broken character cannot blind the scan.
+- **2026-12-15** — Config rewrite: enum encode via `tostring`, `MEM` in-session cache, verified writes, per-value pcall, `config file: exists/size/mem` in F8 dump.
+- **2026-12-15** — Reload rewritten: fetch before unload, 4 HTTP paths, 9s watchdog, visible failure reason.
+- **2026-12-15** — Config save bug root-caused (stack trace: `Name is not a valid member of Enum.KeyCode` at `encodeValue` line 60).
+- **2026-12-15** — `Aim Part` selector `Head`/`Body`/`Random`.
+- **2026-12-14** — Unload button in menu, `Reload (fetch latest)` button, `END` ungated from `processed`, `getgenv().hsaim_unload`/`hsaim_reload`.
+- **2026-12-14** — Sub-pixel mouse accumulator + distance-aware dead zone in `steerMouse` (long range fix).
+- **2026-12-14** — Mouse aim mode (`steerMouse`) with adaptive gain; `Move Cursor` replaced by `Mouse Aim`.
+- **2026-12-14** — ADS camera type/FOV change resets mouse gain.
+- **2026-12-14** — F8 on-screen debug panel with copy button.
+- **2026-12-14** — Target pick mode `Screen`/`Distance`/`Health`.
+- **2026-12-14** — Silent aim namecall + lazy index hooks, mouse spoof (`GetMouseLocation`, `Mouse.X/Y`, `Hit/Target/UnitRay/Origin`).
+- **2026-12-13** — Visual aim camera centering, prediction, sticky lock, team/wall check, ESP, autosave config.
+
+---
+
+## Notes for follow-up agents
+
+- **Always update this file** after any change to `hsaim.lua`: edit Done log, Good/Bad, backlog. Keep it short and factual.
+- User is on **mobile** (no console copy, no END key) — every new action needs a menu button or `getgenv()` hook, and diagnostics need the `F8` panel + copy button or a similar UI.
+- Use tabs, `pcall` around engine reads, comments explain why.
+- `Reload` fetches raw GitHub with a cache-buster query; the `?v=N` in the loadstring is only CDN cache-busting, the script's own version is the `print("[hsaim] vNN loaded...")` string. Bump it on every push.
+- `voidhide.lua` and `voidhide-status.md` are separate; do not edit unless asked.
+- Companion tool: `hsdump.lua` / `hsdump-status.md`.
+- Config format: `hsaim_config v2` header, `key=value` lines, booleans `true/false`, enums `enum:KeyCode:Name`, strings raw. Add new persisted keys to `CONFIG` and `CONFIG_RANGES` if numeric; update defaults in this doc.
