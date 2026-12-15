@@ -3,7 +3,7 @@
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
 Last reviewed: 2026-12-15 (vehicle pass-through + no-backdrop vertical-bar ESP)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=32"))()`
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=33"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 
@@ -156,6 +156,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
 
 ### Done log (newest first)
+- **2026-12-15** — Running the loadstring while an older hsaim is already active now auto-unloads the old instance (via `getgenv().hsaim_unload`) instead of returning "already loaded" and leaving stale menu/ESP on screen. Version `v33`.
 - **2026-12-15** — ESP back to no backdrop: removed card Frame/UICorner/UIStroke, vertical 4×28 health bar on the left filling bottom-up, HP number bottom of bar, name centered top. Version `v32`.
 - **2026-12-15** — ESP tag layout: card 140×48, name top full-width, 4px bar middle, HP number bottom-left. Version `v31`.
 - **2026-12-15** — ESP redesign (unslop direction: quiet chrome, one semantic color ramp): subtle 0.84-transparency Highlight chams, dark neutral card with hairline stroke + 6px radius, GothamMedium name (13) + muted HP figure (12) + 4px health bar; name no longer colored by HP. Version `v30`.

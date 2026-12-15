@@ -9,8 +9,15 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = workspace
 
 if getgenv().hsaim_loaded then
-	warn("[hsaim] already loaded")
-	return
+	-- running a fresh loadstring should replace the old instance, not silently
+	-- return and leave the previous version's menu/ESP on screen
+	local oldUnload = getgenv().hsaim_unload
+	if type(oldUnload) == "function" then
+		pcall(oldUnload)
+	else
+		warn("[hsaim] already loaded")
+		return
+	end
 end
 getgenv().hsaim_loaded = true
 
@@ -2616,4 +2623,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v32 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v33 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
