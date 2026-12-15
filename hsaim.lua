@@ -461,6 +461,146 @@ local function isDead(char, hum)
 	return false
 end
 
+-- Vehicles: a seated player's torso/head sits behind the car shell, so a ray
+-- sent straight at them registers on the vehicle instead. Find the vehicle
+-- through Humanoid.SeatPart (or the character's parent when seated) and let
+-- the redirected shot pass through it without turning silent aim into a
+-- general wallbang.
+local function vehicleOf(char, hum)
+	local seat
+	if hum then
+		local ok, sp = pcall(function()
+			return hum.SeatPart
+		end)
+		if ok and sp and sp:IsA("BasePart") then
+			seat = sp
+		end
+	end
+	if seat then
+		local model = seat:FindFirstAncestorOfClass("Model")
+		if model and model ~= char and model ~= Workspace then
+			return model
+		end
+		if seat.Parent and seat.Parent ~= Workspace then
+			return seat.Parent
+		end
+	end
+	local parent = char.Parent
+	if hum and parent and parent ~= Workspace and not parent:IsA("Players") then
+		local ok, has = pcall(function()
+			for _, d in ipairs(parent:GetDescendants()) do
+				if d:IsA("Seat") then
+					local okO, occ = pcall(function()
+						return d.Occupant
+					end)
+					if okO and occ == hum then
+						return true
+					end
+				end
+			end
+			return false
+		end)
+		if ok and has then
+			return parent
+		end
+	end
+	return nil
+end
+
+-- Returns a clone of the game's RaycastParams with the target's vehicle added
+-- to the exclude list, or the original params when there is nothing to exclude.
+-- If the character is parented inside the vehicle model, exclude its parts
+-- individually so the target itself stays hittable.
+local function excludeVehicle(params, vehicle, char)
+	if not vehicle or not params then
+		return params
+	end
+	local okClone, copy = pcall(function()
+		return params:Clone()
+	end)
+	if not okClone or not copy then
+		return params
+	end
+	local okType, ft = pcall(function()
+		return copy.FilterType
+	end)
+	if okType and ft == Enum.RaycastFilterType.Include then
+		return params -- whitelist cannot be extended into an exclusion
+	end
+	local okList, existing = pcall(function()
+		return copy.FilterDescendantsInstances
+	end)
+	if not okList or type(existing) ~= "table" then
+		return params
+	end
+	local list = {}
+	for _, inst in ipairs(existing) do
+		if typeof(inst) == "Instance" then
+			table.insert(list, inst)
+		end
+	end
+	local containsChar = char and char:IsDescendantOf(vehicle)
+	if not containsChar then
+		table.insert(list, vehicle)
+	else
+		local okD, desc = pcall(function()
+			return vehicle:GetDescendants()
+		end)
+		if not okD or not desc then
+			return params
+		end
+		for _, d in ipairs(desc) do
+			if d:IsA("BasePart") and not d:IsDescendantOf(char) then
+				table.insert(list, d)
+			end
+		end
+	end
+	local okSet = pcall(function()
+		copy.FilterDescendantsInstances = list
+	end)
+	if not okSet then
+		return params
+	end
+	return copy
+end
+
+-- Fallback when the vehicle could not be found from Humanoid.SeatPart: the
+-- redirected ray already hit a part; if that part belongs to a model holding a
+-- Seat occupied by the target, exclude that vehicle too and retry once.
+local function vehicleFromHit(hitInst, char, hum)
+	if not hitInst or not hum then
+		return nil
+	end
+	local candidates = {}
+	local model = hitInst:FindFirstAncestorOfClass("Model")
+	if model and model ~= char and model ~= Workspace then
+		table.insert(candidates, model)
+	end
+	local p = hitInst.Parent
+	if p and p ~= Workspace and p ~= model and p ~= char then
+		table.insert(candidates, p)
+	end
+	for _, node in ipairs(candidates) do
+		local ok, seat = pcall(function()
+			for _, d in ipairs(node:GetDescendants()) do
+				if d:IsA("Seat") then
+					local okO, occ = pcall(function()
+						return d.Occupant
+					end)
+					if okO and occ == hum then
+						return d
+					end
+				end
+			end
+			return nil
+		end)
+		if ok and seat then
+			return seat:FindFirstAncestorOfClass("Model") or seat.Parent or node
+		end
+	end
+	return nil
+end
+
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
@@ -517,8 +657,10 @@ local function resolve(plr, cam, fov, ref)
 
 	if CONFIG.WallCheck then
 		internalRay = true
+		local vehicle = vehicleOf(char, hum)
+		local wp = excludeVehicle(rayParams, vehicle, char)
 		local okRay, hit = pcall(function()
-			return Workspace:Raycast(origin, delta, rayParams)
+			return Workspace:Raycast(origin, delta, wp)
 		end)
 		internalRay = false
 		if not okRay then
@@ -550,6 +692,11 @@ local AIM_POS_STABILIZE = 28 -- per second filter on the target point
 -- silent aim state: where the client should claim it is pointing
 local silentPos = nil
 local silentPart = nil
+local silentChar = nil
+local silentHum = nil
+local silentVehicle = nil
+local silentShots = 0
+local silentVehicleExcluded = 0
 local internalRay = false
 local setMouseHook = function() end -- installed later, no-op until then
 
@@ -645,37 +792,105 @@ local function clearEsp()
 	end
 end
 
+-- Quiet tag palette: near-neutral card, one muted semantic ramp for health.
+-- Green -> amber -> red only when the value actually means something.
+local function healthColor(frac)
+	local healthy = Color3.fromRGB(96, 208, 164)
+	local warn = Color3.fromRGB(230, 184, 96)
+	local low = Color3.fromRGB(232, 104, 100)
+	if frac >= 0.5 then
+		return warn:Lerp(healthy, (frac - 0.5) * 2)
+	end
+	return low:Lerp(warn, frac * 2)
+end
+
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_cham"
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.FillColor = Color3.fromRGB(255, 70, 70)
-	hl.FillTransparency = 0.78
-	hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-	hl.OutlineTransparency = 0.15
+	hl.FillColor = Color3.fromRGB(96, 208, 164)
+	hl.FillTransparency = 0.84
+	hl.OutlineColor = Color3.fromRGB(134, 226, 190)
+	hl.OutlineTransparency = 0.28
 	hl.Parent = char
 
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "hsaim_tag"
-	bb.Size = UDim2.fromOffset(170, 36)
-	bb.StudsOffset = Vector3.new(0, 2.4, 0)
+	bb.Size = UDim2.fromOffset(140, 48)
+	bb.StudsOffset = Vector3.new(0, 2.2, 0)
 	bb.AlwaysOnTop = true
 	bb.LightInfluence = 0
 	bb.Adornee = head
 	bb.Parent = head
 
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.fromScale(1, 1)
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Enum.Font.Code
-	lbl.TextSize = 15
-	lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-	lbl.TextStrokeTransparency = 0.3
-	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.Text = plr.Name
-	lbl.Parent = bb
+	-- compact dark card: name on top, slim bar in the middle, HP bottom-left
+	local card = Instance.new("Frame")
+	card.Name = "card"
+	card.Size = UDim2.fromScale(1, 1)
+	card.BackgroundColor3 = Color3.fromRGB(16, 18, 22)
+	card.BackgroundTransparency = 0.2
+	card.BorderSizePixel = 0
+	card.Parent = bb
 
-	return { char = char, hl = hl, bb = bb, lbl = lbl }
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Transparency = 0.9
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Name = "name"
+	lbl.Position = UDim2.fromOffset(8, 4)
+	lbl.Size = UDim2.new(1, -16, 0, 16)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 13
+	lbl.TextColor3 = Color3.fromRGB(236, 238, 242)
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Text = plr.Name
+	lbl.Parent = card
+
+	local hpLbl = Instance.new("TextLabel")
+	hpLbl.Name = "hp"
+	hpLbl.Position = UDim2.fromOffset(8, 30)
+	hpLbl.Size = UDim2.new(1, -16, 0, 14)
+	hpLbl.BackgroundTransparency = 1
+	hpLbl.Font = Enum.Font.GothamMedium
+	hpLbl.TextSize = 12
+	hpLbl.TextColor3 = Color3.fromRGB(158, 163, 171)
+	hpLbl.TextXAlignment = Enum.TextXAlignment.Left
+	hpLbl.Text = ""
+	hpLbl.Parent = card
+
+	local track = Instance.new("Frame")
+	track.Name = "bar"
+	track.Position = UDim2.fromOffset(8, 24)
+	track.Size = UDim2.new(1, -16, 0, 4)
+	track.BackgroundColor3 = Color3.fromRGB(48, 52, 59)
+	track.BorderSizePixel = 0
+	track.Parent = card
+
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(0, 2)
+	trackCorner.Parent = track
+
+	local fill = Instance.new("Frame")
+	fill.Name = "fill"
+	fill.Size = UDim2.fromScale(1, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(96, 208, 164)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(0, 2)
+	fillCorner.Parent = fill
+
+	return { char = char, hl = hl, bb = bb, lbl = lbl, hpLbl = hpLbl, barFill = fill }
 end
 
 local function updateEsp()
@@ -724,11 +939,14 @@ local function updateEsp()
 			local hp = hum.Health
 			local max = math.max(hum.MaxHealth, 1)
 			local frac = math.clamp(hp / max, 0, 1)
-			local col = Color3.fromRGB(255 * (1 - frac), 255 * frac, 70)
+			local col = healthColor(frac)
 
-			e.lbl.Text = string.format("%s  %d/%d", plr.Name, math.ceil(hp), math.ceil(max))
-			e.lbl.TextColor3 = col
+			e.lbl.Text = plr.Name
+			e.hpLbl.Text = tostring(math.ceil(hp))
+			e.barFill.Size = UDim2.fromScale(frac, 1)
+			e.barFill.BackgroundColor3 = col
 			e.hl.FillColor = col
+			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
 		end
 	end
 
@@ -986,13 +1204,26 @@ local function render(dt)
 		aimCFrame = cam.CFrame
 	end
 
-	local aimPoint = smoothPos or targetPos
-
+	-- silent aim uses the live target position, not the smoothed camera point:
+	-- the 28/s filter lags fast strafers and cars by studs, which is enough to
+	-- turn a headshot into a miss or clip the car shell
 	silentPart = (CONFIG.SilentAim and targetPart) or nil
-	silentPos = (CONFIG.SilentAim and aimPoint) or nil
+	silentPos = (CONFIG.SilentAim and targetPos) or nil
+	silentChar = nil
+	silentHum = nil
+	silentVehicle = nil
+	if silentPart and targetPart then
+		local char = targetPart:FindFirstAncestorOfClass("Model")
+		if char and char ~= Workspace then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			silentChar = char
+			silentHum = hum
+			silentVehicle = vehicleOf(char, hum)
+		end
+	end
 	silentScreen = nil
-	if CONFIG.SilentAim and aimPoint then
-		local sp = cam:WorldToViewportPoint(aimPoint)
+	if CONFIG.SilentAim and targetPos then
+		local sp = cam:WorldToViewportPoint(targetPos)
 		if sp.Z > 0 then
 			silentScreen = Vector2.new(sp.X, sp.Y)
 		end
@@ -1714,6 +1945,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
+	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " vehicleExcluded=", tostring(silentVehicleExcluded))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -2036,7 +2268,29 @@ do
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
 						local nd = silentPos - origin
 						if nd.Magnitude > 0.01 then
-							return oldNamecall(self, origin, nd, params)
+							silentShots = silentShots + 1
+							local rp = excludeVehicle(params, silentVehicle, silentChar)
+							local res = oldNamecall(self, origin, nd, rp)
+							if rp ~= params then
+								silentVehicleExcluded = silentVehicleExcluded + 1
+							end
+							-- vehicle not known from SeatPart: inspect the first hit
+							if res and res.Instance and silentChar and silentHum
+								and not res.Instance:IsDescendantOf(silentChar)
+								and not (silentVehicle and res.Instance:IsDescendantOf(silentVehicle)) then
+								local v = vehicleFromHit(res.Instance, silentChar, silentHum)
+								if v then
+									local rp2 = excludeVehicle(params, v, silentChar)
+									if rp2 ~= params then
+										local res2 = oldNamecall(self, origin, nd, rp2)
+										if res2 then
+											res = res2
+											silentVehicleExcluded = silentVehicleExcluded + 1
+										end
+									end
+								end
+							end
+							return res
 						end
 					end
 				end
@@ -2149,6 +2403,9 @@ do
 		restoreHooks = function()
 			silentPos = nil
 			silentPart = nil
+			silentChar = nil
+			silentHum = nil
+			silentVehicle = nil
 			setMouseHook(false)
 			if namecallInstalled and mt then
 				pcall(function()
@@ -2369,4 +2626,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v28 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v31 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

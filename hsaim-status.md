@@ -2,8 +2,8 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (probe-confirmed shot path + silent-aim ray gating)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=28"))()`
+Last reviewed: 2026-12-15 (vehicle pass-through + redesigned quiet ESP)
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=31"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 
@@ -18,6 +18,7 @@ Confirmed by `hsprobe` (2026-12-15): the client builds shots as `workspace:Rayca
 1. Silent aim now only redirects rays that look like shots (`looksLikeShot`: direction magnitude ≥1, `|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` 12 studs of the camera). Verify movement/stairs still behave with it on.
 2. Verify a shot at an off-cursor target registers as a hit with `Visual Aim` off.
 3. `SpoofMouseLocation` is now off by default — the game does not need it and its UI reads `GetMouseLocation`.
+4. **In-car targets**: v29 excludes the target's vehicle from the redirected `Raycast` params (and from the wall-check ray) so the shot reaches the occupant through the car shell. Verify a shot at a seated player registers; F8 dump now shows `silent: vehicle= char= shots= vehicleExcluded=`.
 
 Not started: per-weapon sensitivity profiles.
 
@@ -32,7 +33,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 | Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
 | Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
 | Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. |
-| ESP | `Highlight` chams (AlwaysOnTop) + BillboardGui name + HP bar, refreshed every 0.15s, green→red by health. |
+| ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + compact dark BillboardGui card (140×48): Gotham name on top, 4px horizontal health bar, HP number bottom-left; muted mint→amber→coral health ramp, refreshed every 0.15s. |
 | Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
 | Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
 | Config | `hsaim_config.txt` (`hsaim_config v2` line format, enums as `enum:KeyCode:Name` via `tostring`), plus in-session memory cache `getgenv().hsaim_mem`. Debounced 0.25s autosave. |
@@ -92,6 +93,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Defensive scan**: per-player `pcall`, part-parent checks, guarded raycast, guarded collision velocity read, dead detection by `Humanoid:GetState() == Dead` (tolerates custom health systems that zero Health on hit).
 - **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
 - **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
+- **In-car targets handled**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan on the first hit), `excludeVehicle` clones the game's `RaycastParams` and adds the vehicle to the exclude list (excluding its parts one by one if the character is parented inside the car), and the wall check uses the same exclusion. Silent aim also uses the live target position instead of the smoothed camera point, so moving cars do not lag by studs. F8 dump counts `shots` / `vehicleExcluded` and names the active `vehicle`.
 - **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
 - **Shot path measured, not guessed**: a purpose-built probe (`hsprobe.lua`) counted live engine calls; no decompiling needed (decompiling 42,570 ModuleScripts crashed the mobile client twice).
 
@@ -113,6 +115,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ### Silent aim
 - **Shot path confirmed client-side** (Hoodside: `workspace:Raycast` from camera, no-arg `Remotes.Event` afterwards). Silent aim can work; it cannot help games that validate server-side.
 - **Ray gate is heuristic** (`|unit.Y| < 0.9`, origin ≤12 studs from camera). A shot fired from far off the camera, or a ray that happens to be near-vertical, is not redirected. Tune `SilentRayMaxOrigin` if shots stop registering.
+- **Vehicle exclusion relies on a Seat/VehicleSeat occupant or `Humanoid.SeatPart`.** Custom car systems that neither seat the Humanoid nor parent the character under the car are not detected; F8 `silent: vehicle=none` while shooting a driver means the game uses such a system (needs a probe/dump of the car model hierarchy). If the game's `RaycastParams.FilterType` is `Include`, the vehicle cannot be added to the exclude list.
 - **`__namecall` hook is always installed** (needed for `GetMouseLocation` spoof); if the executor restores metatable or game replaces it, silent aim silently stops working until reload.
 - **Not verified against a real game dump yet** — `hsdump` exists for exactly this; pending user dump.
 
@@ -153,6 +156,9 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
 
 ### Done log (newest first)
+- **2026-12-15** — ESP tag layout: card 140×48, name top full-width, 4px bar middle, HP number bottom-left. Version `v31`.
+- **2026-12-15** — ESP redesign (unslop direction: quiet chrome, one semantic color ramp): subtle 0.84-transparency Highlight chams, dark neutral card with hairline stroke + 6px radius, GothamMedium name (13) + muted HP figure (12) + 4px health bar; name no longer colored by HP. Version `v30`.
+- **2026-12-15** — In-car silent aim: vehicle lookup (`Humanoid.SeatPart`, character parent, hit-seat occupant fallback), cloned `RaycastParams` excluding the target's vehicle on the redirected shot and wall check, silent aim uses live `targetPos` instead of `smoothPos`, F8 dump `silent:` counters. Version `v29`.
 - **2026-12-15** — Silent aim gated to shot-shaped rays (`looksLikeShot`: magnitude ≥1, `|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` = 12 studs of camera); `ScreenPointToRay`/`ViewportPointToRay` spoof only for points within 160px of viewport center; `SpoofMouseLocation` off by default. Fixes aim hooks hijacking Hoodside's ~25k movement raycasts. Version `v28`.
 - **2026-12-15** — `Head Chance` slider for `Aim Part = Random`, max 2 head picks in a row (anti pattern detection).
 - **2026-12-15** — Sticky lock no longer overrides `Distance`/`Health` pick: 15% hysteresis; `scoreFor` helper.
