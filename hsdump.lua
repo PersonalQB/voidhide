@@ -363,12 +363,14 @@ local function build()
 		sg.ResetOnSpawn = false
 		sg.DisplayOrder = 320
 		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		sg.Enabled = false -- open() toggles; a visible build would be closed by the first call
 		sg.Parent = dest
 	end)
 	if not okBuild or not sg then
 		sg = Instance.new("ScreenGui")
 		sg.Name = "hsdump"
 		sg.ResetOnSpawn = false
+		sg.Enabled = false
 		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
 	end
 

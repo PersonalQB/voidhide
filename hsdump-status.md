@@ -3,7 +3,7 @@
 Working file: `hsdump.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor)
 Last reviewed: 2026-12-15 (RightControl keybind + yield pass)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=2"))()`
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsdump.lua?v=3"))()`
 
 > **Keep this file updated.** Every change to `hsdump.lua` must update the Done log, Good/Bad and backlog here so the next session has context.
 
@@ -72,6 +72,7 @@ Client-side script browser for roblox games. Lists every `LocalScript` / `Module
 ## Bad / known issues
 
 - **F7 crash report was probably the unyielding scan, not the key.** Keybind changed to `RightControl` and yields added; not yet re-tested by user.
+- **v2 panel never appeared**: `build()` left the `ScreenGui` enabled and `open()` toggled it off on the auto-open call. Fixed in v3 (`Enabled = false` at build). User must reload with `?v=3`; an old v2 instance may still be loaded (`hsdump_loaded` guard) — `END` unload first.
 - **Panel is not draggable and has no resize**; list column fixed at 240px, search bar fixed at 210px — cramped on small phones.
 - **No line-number gutter / no syntax colouring** — plain monospace text (by design, Roblox TextLabel).
 - **`matches()` and `search()` decompile every candidate once and cache on the entry** — first search on a big game can still take seconds with yields.
@@ -104,6 +105,7 @@ Client-side script browser for roblox games. Lists every `LocalScript` / `Module
 10. Handle clipboard failure by showing a selectable TextBox path.
 
 ### Done log (newest first)
+- **2026-12-15** — Fixed panel never appearing: `build()` now creates the `ScreenGui` with `Enabled = false` so the auto-open `open()` toggle turns it **on** instead of off. Version `?v=3`.
 - **2026-12-15** — Keybind `F7` → `RightControl`; `scan()` yields every `ScanBatch`; `rebuildList()` yields every 8; `search()` yields every 4 scripts; `CONFIG.ScanYield`/`ScanBatch` added.
 - **2026-12-15** — Added `hsdump-status.md` (this file).
 - **2026-12-15** — Created `hsdump.lua`: script browser with list, source pane, search report, clipboard copy, auto-open on mobile, `RightControl`/`END`.
