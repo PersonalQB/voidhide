@@ -9,6 +9,20 @@ Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/Personal
 
 ---
 
+## Current task (open)
+
+**Get the Hoodside client dump and wire the aim to the game's real shot path.**
+
+1. User loads `hsdump.lua` (tomorrow) → searches `screenpointtoray`, `fireserver`, `raycast` → copies the weapon script source → pastes here.
+2. From the dump, decide: does the game build shots from `ScreenPointToRay` / `mouse.*` / `Camera.CFrame` / remotes? Adjust `hsaim` hooks or mouse loop to match.
+3. In parallel, user verifies live on mobile:
+   - `Target Pick Distance` + `Sticky Lock ON`: closer player entering the ring should take the lock within a frame.
+   - `hsaim_config.txt` survives a change + `Reload` (F8 dump `config file:` line).
+
+Not started: silent-aim hook validation against a real game, per-weapon sensitivity profiles.
+
+---
+
 ## What it is
 
 Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas), silent aim (namecall / index hooks), ESP chams + name/HP tags, menu with autosaving config.

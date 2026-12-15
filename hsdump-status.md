@@ -9,6 +9,17 @@ Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/Personal
 
 ---
 
+## Current task (open)
+
+**Get the dumper running without crashing, then dump Hoodside's client scripts.**
+
+1. User loads `hsdump.lua?v=2` → confirm `RightControl` toggles the panel and no crash/disconnect (previous F7 run froze the client; yields were added + keybind moved).
+2. Confirm the status line shows `source=decompile` or `source=getscriptbytecode` (if `unavailable`, executor has no decompiler → fall back to script names + remote list only).
+3. User searches `screenpointtoray` → `fireserver` → `raycast`, copies each report, then copies the weapon script source → pastes into chat.
+4. Hand the findings to `hsaim` (see `hsaim-status.md` Current task).
+
+---
+
 ## What it is
 
 Client-side script browser for roblox games. Lists every `LocalScript` / `ModuleScript` / remote that replicated to the client, decompiles on tap, greps inside source, copies to clipboard. Built because the user is on mobile and cannot copy the developer console.
