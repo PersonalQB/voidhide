@@ -2,7 +2,7 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (vehicle pass-through + no-backdrop vertical-bar ESP)
+Last reviewed: 2026-12-15 (vehicle pass-through + no-backdrop vertical-bar ESP + auto-replace on loadstring rerun)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=33"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -55,7 +55,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## File map (section order in hsaim.lua)
 
 1. Header comment
-2. Services + `getgenv().hsaim_loaded` guard
+2. Services + `getgenv().hsaim_loaded` guard (if an older instance exists, calls its `getgenv().hsaim_unload()` and replaces it)
 3. `CONFIG` table — all persisted settings and their defaults
 4. Config persistence: `CONFIG_RANGES`, `encodeValue` / `decodeValue` (enum via `tostring`, no `EnumType.Name`), `enumParts`, `MEM` in-session cache (`getgenv().hsaim_mem`), `applyConfig`, `parseConfig`, `saveConfig` (per-value pcall, read-back verify, `getgenv().hsaim_config_ok`), `loadConfig` (file then memory on top, junk validation), `scheduleSave` (0.25s debounce)
 5. `configLoaded` + startup load
@@ -64,9 +64,9 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 8. Aim part picking: `randomPart` (weak table), `headStreak`, `bodyPart`, `headPart`, `rollPart`
 9. `isDead` (Humanoid `Dead` state first, health only as fallback), `resolve` (filters self, dead, team, 3D range, screen FOV ring, optional wall ray)
 10. Aim state: `aiming`, `toggled`, `locked`, `aimCFrame`, `smoothPos`, `lastTargetPart`, `AIM_POS_STABILIZE = 28`
-11. Silent state: `silentPos`, `silentPart`, `silentScreen`, `internalRay`, `hookState`, `setMouseHook` placeholder
+11. Silent state: `silentPos`, `silentPart`, `silentChar`, `silentHum`, `silentVehicle`, `silentShots`, `silentVehicleExcluded`, `silentScreen`, `internalRay`, `hookState`, `setMouseHook` placeholder
 12. `scoreFor`, `getTarget` (sticky: Screen = early return, Distance/Health = 15% hysteresis candidate; per-player `pcall` via `safeResolve`/`safeResolveWide`; `randomPart` reset on new target / no target)
-13. ESP: `clearEsp`, `makeEsp`, `updateEsp`
+13. ESP: `healthColor`, `clearEsp`, `makeEsp`, `updateEsp` (no backdrop; name top, vertical left bar, HP number bottom)
 14. `aimCamera` (camera fallback: screen offset → yaw/pitch, far snap, angle clamp 0.75 rad per frame)
 15. `steerMouse` (mouse aim: feedback loop, adaptive `mouseGain` 0.06–3, distance-aware `tolPx` dead zone, sub-pixel accumulator `mAccX/mAccY`, camera FOV/type change resets gain, stall detector falls back after ~90 frames)
 16. `render(dt)` — target resolve, smoothPos filter, aim write, silent point + `silentScreen`, `setMouseHook`, FOV ring, HUD text, ESP refresh
@@ -77,7 +77,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 21. Silent aim hooks: `restoreHooks`, `__namecall` wrapper (pass-through unless silent active; methods list), lazy `__index` wrapper for `Mouse` fields, `setMouseHook` real implementation, install/restore
 22. `unload` (save config, restore hooks, reset state, unbind render, disconnect, destroy GUIs incl. debug)
 23. `getgenv().hsaim_unload`, `getgenv().hsaim_reload` (`SELF_URL`, `pickRequest` fallbacks `request`/`http_request`/`syn.request`/`http.request`, watchdog 9s, fetch BEFORE unload, `loadstring` then run)
-24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`v21`), initial ESP build
+24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`v33`), ESP refreshed from render every 0.15s
 
 ---
 
@@ -94,6 +94,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
 - **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
 - **In-car targets handled**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan on the first hit), `excludeVehicle` clones the game's `RaycastParams` and adds the vehicle to the exclude list (excluding its parts one by one if the character is parented inside the car), and the wall check uses the same exclusion. Silent aim also uses the live target position instead of the smoothed camera point, so moving cars do not lag by studs. F8 dump counts `shots` / `vehicleExcluded` and names the active `vehicle`.
+- **Loadstring reruns replace the old instance**: if `getgenv().hsaim_loaded` is set, the new script calls the previous `hsaim_unload()` instead of silently returning, so updated menu/ESP code actually appears without rejoining.
+- **ESP is no-backdrop and readable**: `Highlight` chams with 84% fill transparency; BillboardGui has no card/background, just a centered Gotham name (with dark text stroke), a 4×28 vertical health bar on the left filling bottom-up, and the HP number under the bar. Health color is a muted mint→amber→coral ramp shared by bar and chams.
 - **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
 - **Shot path measured, not guessed**: a purpose-built probe (`hsprobe.lua`) counted live engine calls; no decompiling needed (decompiling 42,570 ModuleScripts crashed the mobile client twice).
 
@@ -128,7 +130,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **`AimPart` head-fallback logic duplicates** in `rollPart`/`headPart`/`bodyPart`.
 
 ### Code structure
-- **Single file ~2k lines**, menu builder and render loop share many top-level locals.
+- **Single file ~2.6k lines**, menu builder and render loop share many top-level locals.
 - **Magic numbers**: `AIM_POS_STABILIZE`, 15% hysteresis, `maxStep 90`, `mStuck 90`, `tolPx` half stud, 9s reload watchdog.
 - **No automated Lua syntax check** in repo; only the temp crude block checker.
 - **`F8` dump references `MEM`/`CONFIG_FILE`** from outer scope; keep names stable if refactoring config.
@@ -138,7 +140,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Priority backlog (next tasks)
 
 ### Immediate
-1. **Live silent-aim test on Hoodside**: `Visual Aim` off, silent on, shoot at a player off-cursor. If misses, loosen `SilentRayMaxOrigin` (12 → 25) and/or add gated/spoofed ray counters to the F8 dump.
+1. **Live silent-aim test on Hoodside**: `Visual Aim` off, silent on, shoot at a player off-cursor and at a seated driver. If misses, loosen `SilentRayMaxOrigin` (12 → 25); F8 now shows `silent: vehicle= char= shots= vehicleExcluded=` for the in-car path.
 2. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after v28's ray gate.
 3. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
 4. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
