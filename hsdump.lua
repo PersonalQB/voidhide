@@ -16,7 +16,9 @@ end
 getgenv().hsdump_loaded = true
 
 local CONFIG = {
-	MenuKey = Enum.KeyCode.F7, -- hsaim uses RSHIFT, keep them apart
+	MenuKey = Enum.KeyCode.RightControl, -- hsaim uses RSHIFT, END unloads both
+	ScanYield = true, -- give the scheduler a breath every N instances, mobile dies otherwise
+	ScanBatch = 150,
 	UnloadKey = Enum.KeyCode.End,
 	MaxCopy = 120000, -- chars; clipboard chokes past this on mobile
 	Preview = 40, -- lines shown per hit
@@ -117,7 +119,9 @@ local entryByKey = {}
 local function scan()
 	entries = {}
 	entryByKey = {}
-	for _, inst in ipairs(game:GetDescendants()) do
+	local all = game:GetDescendants()
+	local n = 0
+	for _, inst in ipairs(all) do
 		local kind = inst.ClassName
 		if (kind == "LocalScript" or kind == "ModuleScript") and not isSelf(inst) then
 			local path = inst:GetFullName()
@@ -129,6 +133,12 @@ local function scan()
 			local e = { inst = inst, name = inst.Name, path = path, kind = kind, src = nil, remote = true }
 			table.insert(entries, e)
 			entryByKey[e.path] = e
+		end
+		n = n + 1
+		-- yielding keeps the client alive on big maps; without it the first
+		-- scan freezes the main thread long enough for the game to disconnect
+		if CONFIG.ScanYield and n % CONFIG.ScanBatch == 0 then
+			task.wait()
 		end
 	end
 	table.sort(entries, function(a, b)
@@ -237,7 +247,12 @@ local function rebuildList()
 	local needle = searchBox and searchBox.Text:lower() or ""
 	local y = 0
 	local shown = 0
+	local scanned = 0
 	for _, e in ipairs(entries) do
+		scanned = scanned + 1
+		if scanned % 8 == 0 then
+			task.wait()
+		end
 		if matches(e, needle) then
 			shown = shown + 1
 			table.insert(hits, e)
@@ -290,10 +305,16 @@ local function search()
 	-- build a small report: which script, which line, a few lines of context
 	local out = { "-- search: " .. needle }
 	local lines = 0
+	local scanned = 0
 	for _, e in ipairs(hits) do
 		if lines > CONFIG.Preview * 6 then
 			table.insert(out, "\n-- (more hits, narrow the search)")
 			break
+		end
+		-- decompile one script per tick, not the whole tree in one go
+		scanned = scanned + 1
+		if scanned % 4 == 0 then
+			task.wait()
 		end
 		if e.remote then
 			table.insert(out, string.format("\n== %s [remote]", e.path))
@@ -596,7 +617,7 @@ local unload = function()
 end
 getgenv().hsdump_unload = unload
 
-print("[hsdump] loaded - F7 menu, END unload, getgenv().hsdump_open() on mobile")
+print("[hsdump] loaded - RightControl menu, END unload, getgenv().hsdump_open() on mobile")
 
 -- mobile has no F7, so the panel opens itself once and lives until closed
 task.delay(0.5, function()

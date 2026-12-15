@@ -550,6 +550,16 @@ local silentPart = nil
 local internalRay = false
 local setMouseHook = function() end -- installed later, no-op until then
 
+local function scoreFor(plr, pos, dist, camPos)
+	if CONFIG.TargetMode == "Distance" then
+		return (pos - camPos).Magnitude
+	elseif CONFIG.TargetMode == "Health" then
+		local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		return (hum and hum.Health) or math.huge
+	end
+	return dist
+end
+
 local function getTarget(cam, ref)
 	local function safeResolve(plr)
 		local ok, part, pos, dist = pcall(resolve, plr, cam, CONFIG.FOV, ref)
@@ -567,31 +577,39 @@ local function getTarget(cam, ref)
 		return part, pos, dist
 	end
 
+	local camPos = cam.CFrame.Position
+
+	-- Sticky only wins outright in Screen mode. For Distance / Health the held
+	-- target is just a candidate with a 15% grace, otherwise keeping the old
+	-- lock early meant a closer player entering the ring was ignored and the
+	-- shot kept bending to the far one.
+	local stickyPart, stickyPos, stickyScore
 	if CONFIG.Sticky and locked then
-		local part, pos = safeResolveWide(locked)
+		local part, pos, dist = safeResolveWide(locked)
 		if part then
-			return part, pos
+			if CONFIG.TargetMode == "Screen" then
+				return part, pos
+			end
+			stickyPart, stickyPos, stickyScore = part, pos, scoreFor(locked, pos, dist, camPos)
+		else
+			locked = nil
 		end
-		locked = nil
 	end
 
 	local bestPlr, bestPart, bestPos, bestScore
 	bestScore = math.huge
-	local camPos = cam.CFrame.Position
 	for _, plr in ipairs(Players:GetPlayers()) do
 		local part, pos, dist = safeResolve(plr)
 		if part then
-			local score = dist
-			if CONFIG.TargetMode == "Distance" then
-				score = (pos - camPos).Magnitude
-			elseif CONFIG.TargetMode == "Health" then
-				local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
-				score = hum and hum.Health or math.huge
-			end
+			local score = scoreFor(plr, pos, dist, camPos)
 			if score < bestScore then
 				bestPlr, bestPart, bestPos, bestScore = plr, part, pos, score
 			end
 		end
+	end
+
+	if stickyPart and stickyScore and stickyScore <= bestScore * 1.15 then
+		bestPlr, bestPart, bestPos, bestScore = locked, stickyPart, stickyPos, stickyScore
 	end
 
 	-- new engagement, new roll: the random pick is per target, not per frame
@@ -2311,4 +2329,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v20 loaded - aim, aim part with head chance, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v21 loaded - aim, aim part with head chance, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
