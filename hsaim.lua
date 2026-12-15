@@ -31,6 +31,9 @@ local CONFIG = {
 	HeadChance = 50, -- percent of Random picks that go for the head
 	Sticky = true, -- keep the locked target until it leaves the ring
 	SilentAim = true, -- spoof the aim direction, server sees the target
+	SilentRayGate = true, -- only redirect rays that look like shots (not movement/ground checks)
+	SilentRayMaxOrigin = 12, -- studs: shot rays start at the camera, not across the map
+	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
@@ -1972,6 +1975,40 @@ do
 			return o, d
 		end
 
+		-- Hoodside raycasts ~25k times per session for stairs/movement, all
+		-- pointing near-straight down from the feet. Redirecting those makes
+		-- the player climb invisible walls, so only shot-shaped rays are hit.
+		local function looksLikeShot(origin, dir)
+			if not CONFIG.SilentRayGate then
+				return true
+			end
+			if dir.Magnitude < 1 then
+				return false
+			end
+			local u = dir.Unit
+			if math.abs(u.Y) > 0.9 then
+				return false -- ground / step / slope probe
+			end
+			local cam = Workspace.CurrentCamera
+			if cam and (origin - cam.CFrame.Position).Magnitude > CONFIG.SilentRayMaxOrigin then
+				return false
+			end
+			return true
+		end
+
+		-- screen rays are used by UI occlusion checks at the viewport corners;
+		-- only a point near the middle can plausibly be a shot
+		local function isAimPoint(x, y)
+			local cam = Workspace.CurrentCamera
+			if not cam then
+				return false
+			end
+			local vp = cam.ViewportSize
+			local dx = x - vp.X / 2
+			local dy = y - vp.Y / 2
+			return dx * dx + dy * dy <= 160 * 160
+		end
+
 		local namecallHook = function(self, ...)
 			if silentPos == nil or type(getnamecallmethod) ~= "function" then
 				return oldNamecall(self, ...)
@@ -1981,19 +2018,22 @@ do
 			if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
 				local cam = Workspace.CurrentCamera
 				if cam and self == cam then
-					local o, d = rayTo()
-					if o then
-						return Ray.new(o, d)
+					local x, y = ...
+					if type(x) == "number" and type(y) == "number" and isAimPoint(x, y) then
+						local o, d = rayTo()
+						if o then
+							return Ray.new(o, d)
+						end
 					end
 				end
 			elseif method == "GetMouseLocation" then
-				if self == UserInputService and silentScreen and not internalRef then
+				if CONFIG.SpoofMouseLocation and self == UserInputService and silentScreen and not internalRef then
 					return silentScreen
 				end
 			elseif method == "Raycast" then
 				if self == Workspace and not internalRay then
 					local origin, dir, params = ...
-					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
+					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
 						local nd = silentPos - origin
 						if nd.Magnitude > 0.01 then
 							return oldNamecall(self, origin, nd, params)
@@ -2005,7 +2045,7 @@ do
 				or method == "FindPartOnRayWithWhitelist" then
 				if not internalRay then
 					local ray = ...
-					if typeof(ray) == "Ray" then
+					if typeof(ray) == "Ray" and looksLikeShot(ray.Origin, ray.Direction) then
 						local nd = silentPos - ray.Origin
 						if nd.Magnitude > 0.01 then
 							return oldNamecall(self, Ray.new(ray.Origin, nd), select(2, ...))
@@ -2329,4 +2369,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v21 loaded - aim, aim part with head chance, mouse aim, silent aim, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v28 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays, esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

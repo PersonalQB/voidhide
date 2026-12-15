@@ -3,7 +3,7 @@
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
 Last reviewed: 2026-12-15 (head-chance + sticky-pick fix + dead-detection fix pass)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=27"))()`
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=28"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 
@@ -11,15 +11,15 @@ Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/Personal
 
 ## Current task (open)
 
-**Get the Hoodside client dump and wire the aim to the game's real shot path.**
+**Validate silent aim against the confirmed Hoodside shot path.**
 
-1. User loads `hsdump.lua` (tomorrow) → searches `screenpointtoray`, `fireserver`, `raycast` → copies the weapon script source → pastes here.
-2. From the dump, decide: does the game build shots from `ScreenPointToRay` / `mouse.*` / `Camera.CFrame` / remotes? Adjust `hsaim` hooks or mouse loop to match.
-3. In parallel, user verifies live on mobile:
-   - `Target Pick Distance` + `Sticky Lock ON`: closer player entering the ring should take the lock within a frame.
-   - `hsaim_config.txt` survives a change + `Reload` (F8 dump `config file:` line).
+Confirmed by `hsprobe` (2026-12-15): the client builds shots as `workspace:Raycast(cameraPos, aimDir, params)` — camera-origin, non-vertical direction, `RespectCanCollide=true`. `ReplicatedStorage.Remotes.Event` is fired with **no arguments** (pure "I shot" signal); the hit is decided by that client raycast. `ViewportPointToRay` is only called with viewport corners (UI occlusion), `GetMouseLocation` ~5.7k times (UI/camera).
 
-Not started: silent-aim hook validation against a real game, per-weapon sensitivity profiles.
+1. Silent aim now only redirects rays that look like shots (`looksLikeShot`: direction magnitude ≥1, `|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` 12 studs of the camera). Verify movement/stairs still behave with it on.
+2. Verify a shot at an off-cursor target registers as a hit with `Visual Aim` off.
+3. `SpoofMouseLocation` is now off by default — the game does not need it and its UI reads `GetMouseLocation`.
+
+Not started: per-weapon sensitivity profiles.
 
 ---
 
@@ -108,7 +108,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **No per-weapon config profiles.**
 
 ### Silent aim
-- **Only helps if the game derives shots from client-side rays / `mouse.*` / `Camera.CFrame`.** Server-authoritative hit validation or server-side ray origins cannot be redirected by these hooks.
+- **Shot path confirmed client-side** (Hoodside: `workspace:Raycast` from camera, no-arg `Remotes.Event` afterwards). Silent aim can work; it cannot help games that validate server-side.
+- **Ray gate is heuristic** (`|unit.Y| < 0.9`, origin ≤12 studs from camera). A shot fired from far off the camera, or a ray that happens to be near-vertical, is not redirected. Tune `SilentRayMaxOrigin` if shots stop registering.
 - **`__namecall` hook is always installed** (needed for `GetMouseLocation` spoof); if the executor restores metatable or game replaces it, silent aim silently stops working until reload.
 - **Not verified against a real game dump yet** — `hsdump` exists for exactly this; pending user dump.
 
@@ -148,6 +149,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 11. `unload` on `game:GetService("Players").LocalPlayer.CharacterRemoving`? (not needed unless issues).
 
 ### Done log (newest first)
+- **2026-12-15** — Silent aim gated to shot-shaped rays (`looksLikeShot`: magnitude ≥1, `|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` = 12 studs of camera); `ScreenPointToRay`/`ViewportPointToRay` spoof only for points within 160px of viewport center; `SpoofMouseLocation` off by default. Fixes aim hooks hijacking Hoodside's ~25k movement raycasts. Version `v28`.
 - **2026-12-15** — `Head Chance` slider for `Aim Part = Random`, max 2 head picks in a row (anti pattern detection).
 - **2026-12-15** — Sticky lock no longer overrides `Distance`/`Health` pick: 15% hysteresis; `scoreFor` helper.
 - **2026-12-15** — Dead detection by `Humanoid:GetState() == Dead`; `isDead`; per-player `pcall`, guarded part/velocity/raycast so one broken character cannot blind the scan.
