@@ -840,6 +840,8 @@ local HP_BAR_H = 120
 local HP_LABEL_H = 12
 local HP_BAR_ANGLE = 0
 local HP_SIDE_GAP = 1.75
+local HP_BAR_MIN_PX = 8
+local HP_BAR_W_RATIO = 0.03
 
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
@@ -906,10 +908,6 @@ local function makeEsp(plr, char, head)
 	track.BorderSizePixel = 0
 	track.Parent = root
 
-	local trackCorner = Instance.new("UICorner")
-	trackCorner.CornerRadius = UDim.new(0, 2)
-	trackCorner.Parent = track
-
 	local fill = Instance.new("Frame")
 	fill.Name = "fill"
 	fill.AnchorPoint = Vector2.new(0, 1)
@@ -918,10 +916,6 @@ local function makeEsp(plr, char, head)
 	fill.BackgroundColor3 = Color3.fromRGB(30, 230, 60)
 	fill.BorderSizePixel = 0
 	fill.Parent = track
-
-	local fillCorner = Instance.new("UICorner")
-	fillCorner.CornerRadius = UDim.new(0, 2)
-	fillCorner.Parent = fill
 
 	-- reference look: solid green bar with a thin black outline
 	local barStroke = Instance.new("UIStroke")
@@ -1017,11 +1011,19 @@ local function updateEsp()
 						bodyPx = projected
 					end
 				end
-				bodyPx = math.clamp(bodyPx, 24, 600)
+				-- far targets get a thin, short bar instead of one that dwarfs
+				-- the character; width tapers with projected height too
+				bodyPx = math.clamp(bodyPx, HP_BAR_MIN_PX, 600)
+				local barW = math.clamp(bodyPx * HP_BAR_W_RATIO, 2, 5)
 				local totalH = bodyPx + HP_LABEL_H + 2
 				e.hpBb.Size = UDim2.fromOffset(HP_W, totalH)
 				e.root.Size = UDim2.fromOffset(HP_W, totalH)
-				e.track.Size = UDim2.fromOffset(5, bodyPx)
+				e.track.Size = UDim2.fromOffset(barW, bodyPx)
+				e.barFill.Size = UDim2.fromScale(1, frac)
+				local textSize = math.clamp(math.floor(bodyPx * 0.045), 7, 11)
+				if e.hpLbl.TextSize ~= textSize then
+					e.hpLbl.TextSize = textSize
+				end
 				-- label hugs the bottom of the rotated bar, unrotated
 				local barBottom = bodyPx * math.cos(math.rad(HP_BAR_ANGLE))
 				e.hpLbl.Position = UDim2.fromOffset(0, barBottom + 2)
@@ -2857,4 +2859,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v42 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with vertical body-height side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v43 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
