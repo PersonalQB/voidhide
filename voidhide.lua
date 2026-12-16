@@ -26,17 +26,29 @@
 	                Cam Sens tunes the look speed while parked.
 
 	Rage tab
-	  Rage ON     : every frame pins the character to the selected
-	                player so hit validation always sees you in range.
-	                Contact mode sits inside their hitbox, collision
-	                and CanQuery off so your own rays reach them.
-	                Lead Target offsets by their velocity, Face Target
-	                aims your root at them. Auto-switches on death.
-	  Pulse ON    : appear on the target for "Stay For" seconds,
-	                then jitter away for "Appear Every" seconds and
-	                repeat. For cheat-vs-cheat: no permanent trace.
+	  Rage ON     : pins the character to the selected player so hit
+	                validation sees you in range. Contact mode sits
+	                inside their hitbox, collision and CanQuery off so
+	                your own rays reach them. Lead Target offsets by
+	                recent history velocity + ping, Face Target aims
+	                your root at them. Auto-switches on death.
+	  Blink ON    : hidden far out by default; exposed on the target
+	                only for a short window sized to ping, then gone
+	                again. Heartbeat-driven with random phase and
+	                heavy-tailed hidden duration (occasional bait
+	                pause). Hold BlinkHoldKey (default E) to force a
+	                clean expose, or fire (left click) for a short
+	                attack pop. Timer-exposed frames sometimes write
+	                a far decoy instead of the pin, and RageFace yaw
+	                is scrambled off the clean target vector. Uses
+	                the position history ring buffer so a blip out
+	                still leaves no smooth track.
 	  Ground Bob  : place the visible point a few studs under the
 	                floor under the target, or a few studs over it.
+
+	Panic: End restores hooks, gravity, collision, camera, CFrame
+	and destroys the UI in one call. Config never arms features on
+	load (Enabled / AimOn / SilentOn stay off until toggled).
 
 	Aim tab
 	  Aimbot ON   : camera lock to the nearest player inside the FOV
@@ -47,6 +59,14 @@
 	                argument (part, CFrame, Vector3, table) belonging
 	                to another player for the target's part, so the
 	                shot lands without moving your view.
+
+	Cfg tab
+	  JSON text   : the persisted config as one JSON object in a box.
+	                Export fills it from live state, Copy copies it,
+	                Paste pulls the clipboard in, Apply loads pasted
+	                JSON (same keys/clamps as the file loader, never
+	                arms Feature/Aimbot/Silent). Save File / Load File
+	                read and write VoidHide_config.json.
 
 	Position readout sits to the right of the menu.
 ]]
@@ -64,8 +84,8 @@ end
 -- state (sliders write here, teleport loop reads here)
 -- ============================================================
 local state = {
-	Enabled       = true,   -- jitter on/off
-	Distance      = 5e6,    -- jitter disk radius, X/Z
+	Enabled       = false,  -- jitter on/off (never armed by config)
+	Distance      = 2e7,    -- jitter disk radius, X/Z (max: far enough to out-ghost far hiders)
 	Height        = 500,    -- base Y position
 	HeightJitter  = 2000,   -- random +/- Y spread
 	FullVertical  = true,   -- sample Y from underground to sky
@@ -81,13 +101,17 @@ local state = {
 	RageContact   = true,   -- pin inside the hitbox, no orbit
 	RageSpread    = 0.75,   -- 3-axis micro-jitter while in contact
 	RageVertical  = 2,      -- bob around the floor: slightly under or over
-	RagePulse     = false,  -- appear/disappear duty cycle
-	PulseEvery    = 8,      -- seconds hidden between appearances
-	PulseStay     = 2,      -- seconds spent appearing
+	RagePulse     = true,   -- blink: hidden mostly, short expose
+	PulseEvery    = 180,    -- ms hidden between exposures
+	PulseStay     = 40,     -- ms exposed (ping raises the floor)
+	BlinkHoldKey  = Enum.KeyCode.E, -- hold to force a clean expose (not persisted)
+	BlinkHeld     = false,  -- runtime only: hold key currently down
+	BlinkPopUntil = 0,      -- runtime only: attack-triggered expose deadline
+	BlinkDecoy    = 0.25,   -- chance a timer-exposed frame writes a far decoy
 	RageLead      = false,  -- offset by the target's velocity
 	RageLeadTime  = 0.12,   -- seconds of lead
 	RageFace      = true,   -- look at the target (weapon/hit direction)
-	RageAutoSwitch= false,  -- false = stay on the hand-picked target only
+	RageAutoSwitch= true,   -- full rage: roll to the next live player on death
 
 	-- Aim tab (universal ragebot: camera aimbot + silent aim on remotes)
 	AimOn         = false,  -- camera lock
@@ -101,6 +125,8 @@ local state = {
 	AimTeam       = true,   -- skip teammates
 	SilentVec     = false,  -- also rewrite CFrame/Vector3 args (movement remotes)
 	SilentDebug   = false,  -- print every remote call and its arguments
+
+	_ui           = {},     -- internal: post-import widget refreshers (never saved)
 }
 
 -- silent aim needs to find parts fast on every remote call
@@ -116,7 +142,6 @@ local AimRange = 1000
 local CONFIG_FILE = "VoidHide_config.json"
 
 local CONFIG_KEYS = {
-	{ "Enabled",       "boolean" },
 	{ "Distance",      "number", 1e6, 2e7 },
 	{ "Height",        "number", 0, 10000 },
 	{ "HeightJitter",  "number", 0, 10000 },
@@ -131,12 +156,10 @@ local CONFIG_KEYS = {
 	{ "RageSpread",    "number", 0, 3 },
 	{ "RageVertical",  "number", 0, 20 },
 	{ "RagePulse",     "boolean" },
-	{ "PulseEvery",    "number", 1, 60 },
-	{ "PulseStay",     "number", 0.1, 30 },
+	{ "PulseEvery",    "number", 60, 2000 },
+	{ "PulseStay",     "number", 20, 300 },
 	{ "RageLead",      "boolean" },
 	{ "RageFace",      "boolean" },
-	{ "AimOn",         "boolean" },
-	{ "SilentOn",      "boolean" },
 	{ "AimPart",       "part" },
 	{ "AimFov",        "number", 1, 180 },
 	{ "AimSmooth",     "number", 1, 20 },
@@ -154,6 +177,9 @@ local configDirty = false
 local function markDirty()
 	configDirty = true
 end
+
+-- cleared by panic so every background loop and hook unwinds
+local alive = true
 
 -- remote-call log, rendered in the menu and copyable. capped so a
 -- chatty game cannot grow it without bound; identical consecutive
@@ -188,6 +214,9 @@ end
 -- assigned by the silent aim block: installs or removes the mouse
 -- spoof hook so an idle feature costs nothing
 local setSilentActive = function() end
+
+-- assigned by the silent aim block: restores the raw metatable for panic
+local uninstallHooks = function() end
 
 -- assigned by the aim runtime once the camera handle exists
 local setCamLock = function() end
@@ -240,6 +269,21 @@ local function loadConfig()
 			state.Keybind = code
 		end
 	end
+
+	-- v1 saved PulseEvery/PulseStay in seconds and defaulted blink off.
+	-- those numbers mean nothing to the ms-based blink window, so
+	-- migrate old configs once instead of exposing for 300ms
+	if data.Version ~= 2 then
+		state.RagePulse = true
+		state.PulseEvery = 180
+		state.PulseStay  = 40
+	end
+
+	-- arming is a runtime decision: a saved config must never drop
+	-- you into a jittered or aiming state on join
+	state.Enabled  = false
+	state.AimOn    = false
+	state.SilentOn = false
 	return true
 end
 
@@ -251,6 +295,7 @@ local function saveConfig()
 		data[spec[1]] = state[spec[1]]
 	end
 	data.Keybind = state.Keybind and state.Keybind.Name or "V"
+	data.Version = 2
 
 	local ok, raw = pcall(function()
 		return game:GetService("HttpService"):JSONEncode(data)
@@ -263,7 +308,7 @@ local configLoaded = loadConfig()
 print(configLoaded and "[VoidHide] config loaded" or "[VoidHide] config: defaults")
 
 task.spawn(function()
-	while true do
+	while alive do
 		task.wait(1)
 		if configDirty then
 			configDirty = false
@@ -285,10 +330,123 @@ local rageCollideSaved = {}   -- part -> original CanCollide
 local rageQuerySaved   = {}   -- part -> original CanQuery
 local rageCollideConn  = nil  -- DescendantAdded hook for late parts
 
+-- last position our own write put the root at, compared once per
+-- Heartbeat to catch server / anti-cheat teleport resets
+local expectedPos = nil
+local snapCount   = 0
+
+-- one-way latency as reported by the engine, seconds. cached so the
+-- expose window and the lead can use it without spamming the call
+local netPing = 0
+
+-- history tuning plus the per-player ring buffers. one table keeps
+-- the chunk under Luau's 200-local ceiling
+local HISTORY = {
+	LEN      = 30,     -- Heartbeats kept per player
+	WINDOW   = 0.10,   -- seconds back for the velocity estimate
+	LEAD_MAX = 12,     -- studs, cap on history-based lead
+	SPEED_MAX = 800,   -- studs/s above this treat as a teleport
+}
+local positionHistory = {}    -- [Player] = ring buffer
+
+-- velocity from recent history instead of AssemblyLinearVelocity:
+-- knockback and return frames spike the instant value for a tick,
+-- which made the old lead jump off target
+local function historyVelocity(plr)
+	local h = positionHistory[plr]
+	if not h or h.count < 2 then return nil end
+
+	local newest  = h.idx
+	local newestT = h.t[newest]
+	local oldIdx  = newest
+	for step = 1, h.count - 1 do
+		local j = ((newest - 1 - step) % HISTORY.LEN) + 1
+		oldIdx = j
+		if newestT - h.t[j] >= HISTORY.WINDOW then
+			break
+		end
+	end
+
+	local dt = newestT - h.t[oldIdx]
+	if dt < 0.02 then return nil end
+	local delta = h.pos[newest] - h.pos[oldIdx]
+	if delta.Magnitude / dt > HISTORY.SPEED_MAX then
+		return nil   -- teleport / blip inside the window: do not extrapolate
+	end
+	return delta / dt
+end
+
+-- rage team filter reuses the Aim tab Team switch
+local function sameTeam(plr)
+	if not state.AimTeam then return false end
+	return plr.Team ~= nil and plr.Team == player.Team
+end
+
+-- sample every player's root once per Heartbeat for the ring buffer
+local sampleConn
+do
+	local pingCheckedAt = 0
+
+	local function historyPush(plr, pos, t)
+		local h = positionHistory[plr]
+		if not h then
+			h = {
+				pos = table.create(HISTORY.LEN, Vector3.zero),
+				t   = table.create(HISTORY.LEN, 0),
+				idx = 0,
+				count = 0,
+			}
+			positionHistory[plr] = h
+		end
+		h.idx = (h.idx % HISTORY.LEN) + 1
+		h.pos[h.idx] = pos
+		h.t[h.idx] = t
+		if h.count < HISTORY.LEN then
+			h.count = h.count + 1
+		end
+	end
+
+	local function refreshPing(now)
+		if now - pingCheckedAt < 0.5 then return end
+		pingCheckedAt = now
+		local ok, v = pcall(function()
+			return player:GetNetworkPing()
+		end)
+		if ok and type(v) == "number" and v == v then
+			netPing = math.clamp(v, 0, 0.3)
+		end
+	end
+
+	pcall(function()
+		sampleConn = RunService.Heartbeat:Connect(function()
+			local t = os.clock()
+			refreshPing(t)
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= player then
+					local char = plr.Character
+					local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						historyPush(plr, hrp.Position, t)
+					end
+				end
+			end
+		end)
+	end)
+end
+
+local historyConn = Players.PlayerRemoving:Connect(function(plr)
+	positionHistory[plr] = nil
+end)
+
 local rageRefresh   = function() end  -- assigned in the rage UI
 local refreshTarget = function() end  -- assigned in the rage UI
 
-math.randomseed(os.clock() * 1e6)
+-- mixed seed: os.clock alone is close to process start and guessable
+math.randomseed(bit32.bxor(
+	math.floor(os.clock() * 1e7),
+	math.floor(tick() % 2147483647),
+	os.time() % 2147483647
+))
 
 -- a root below FallenPartsDestroyHeight gets deleted by the engine,
 -- which ends the loop and kills you. cache the floor once, in pcall:
@@ -391,6 +549,9 @@ local function getTargetRoot()
 	if not target or not target.Parent then
 		return nil
 	end
+	if sameTeam(target) then
+		return nil
+	end
 	local char = target.Character
 	if not char then
 		return nil
@@ -409,7 +570,7 @@ end
 local function pickAliveTarget(exclude)
 	local list = {}
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= player and p ~= exclude and p.Parent then
+		if p ~= player and p ~= exclude and p.Parent and not sameTeam(p) then
 			local char = p.Character
 			local hum  = char and char:FindFirstChildOfClass("Humanoid")
 			if hum and hum.Health > 0 and char:FindFirstChild("HumanoidRootPart") then
@@ -455,14 +616,24 @@ local function rageCFrame(tRoot)
 
 	-- lead the target: put the sampled point where their root will be
 	-- at validation time, not where it was when the packet left.
-	-- clamp it: knockback and freefall move a root at 100+ studs/s,
-	-- and an unclamped lead of 0.12s would throw you 12+ studs off
+	-- recent history delta first (instant velocity spikes on return
+	-- frames), plus one-way ping for the replication delay
 	if state.RageLead then
-		local lead = tRoot.AssemblyLinearVelocity * state.RageLeadTime
-		if lead.Magnitude > 4 then
-			lead = lead.Unit * 4
+		local plr = Players:GetPlayerFromCharacter(tRoot.Parent)
+		local v = plr and historyVelocity(plr)
+		if v then
+			local lead = v * (state.RageLeadTime + netPing)
+			if lead.Magnitude > HISTORY.LEAD_MAX then
+				lead = lead.Unit * HISTORY.LEAD_MAX
+			end
+			center = center + lead
+		else
+			local lead = tRoot.AssemblyLinearVelocity * state.RageLeadTime
+			if lead.Magnitude > 4 then
+				lead = lead.Unit * 4
+			end
+			center = center + lead
 		end
-		center = center + lead
 	end
 
 	local pos
@@ -612,6 +783,7 @@ local function setRage(on)
 		end
 	end
 
+	expectedPos = nil   -- release/restore moves the root on purpose
 	syncVelocityNoise()
 	rageRefresh()
 end
@@ -624,6 +796,7 @@ local function voidHide(character)
 	humanoid = hum
 	root     = rt
 	savedCFrame = rt.CFrame
+	expectedPos = nil   -- new character: old snap baseline is dead
 
 	-- new character: old part references are dead
 	table.clear(rageCollideSaved)
@@ -651,46 +824,118 @@ local function voidHide(character)
 		end
 	end)
 
-	-- local refs so an old loop cannot outlive its character
+	-- per-character RNG so blink timing, decoys and yaw do not share
+	-- the global math.random stream with jitter and spread
+	local rng = Random.new(bit32.bxor(tick(), math.floor(os.clock() * 1e6)) % 2147483647)
+
+	-- blink durations. hidden is heavy-tailed each phase so a resolver
+	-- cannot predict the next exposure, with an occasional long bait
+	-- pause; expose never goes below ping + margin or the server may
+	-- reject the hit before the position lands
+	local function hiddenMs()
+		local base = math.clamp(state.PulseEvery, 60, 2000)
+		local ms = base * (0.5 + 0.7 * rng:NextNumber())   -- 0.5x .. 1.2x
+		if rng:NextNumber() < 0.12 then
+			-- ~1 in 8 phased: long bait pause breaks any fixed-period scan
+			ms = ms + base * (1.5 + 2.5 * rng:NextNumber())
+		end
+		return math.clamp(ms, 60, 8000)
+	end
+
+	local function exposeMs()
+		local base = math.clamp(state.PulseStay, 20, 300)
+		return math.clamp(math.max(base, netPing * 1000 + 30), 20, 400)
+	end
+
+	-- true when the root is no longer where our last write left it.
+	-- velocity noise leaves the root unanchored so its motion is expected
+	local function detectSnap(r)
+		if not expectedPos then return false end
+		if not r.Anchored then
+			expectedPos = nil
+			return false
+		end
+		if (r.Position - expectedPos).Magnitude > 1 then
+			snapCount = snapCount + 1
+			expectedPos = nil
+			return true
+		end
+		return false
+	end
+
+	-- local refs so an old loop cannot outlive its character.
+	-- one Heartbeat-driven loop handles main jitter, pinned rage and
+	-- blink: every phase transition happens between two frames, so a
+	-- blink expose is a real number of frames instead of a clock guess
 	task.spawn(function()
-		-- pulse state: 0 means "re-arm on next activation"
-		local pulseVisible = true
-		local pulseNext    = 0
+		local blinkExposed = false   -- current blink phase
+		local blinkArmed   = false   -- false until activation picks a phase
+		local blinkFlipAt  = 0       -- clock deadline for the current phase
+		local nextJitterAt = 0       -- main tab cadence, seconds
+		local lastForced   = false   -- hold-to-expose / attack pop was active last frame
 
-		while rt.Parent do
-			if not state.RageOn then
-				pulseNext = 0   -- next activation starts on a visible window
-			end
+		local function jitterTick(now)
+			pcall(applyJitter, rt, hum)
+			expectedPos = rt.Position
+			nextJitterAt = now + state.PinRate * (0.75 + math.random() * 0.5)
+		end
 
+		while alive and rt.Parent do
+			RunService.Heartbeat:Wait()   -- post-physics, every frame
+			local now = os.clock()
+
+			-- server / anti-cheat reset: root is not where we left it
+			local snapped = detectSnap(rt)
+
+			local forced = false   -- clean expose this frame (manual hold or attack pop)
 			if state.RageOn then
-				local now = os.clock()
-				-- "Appear Every" is the full period, "Stay For" is the
-				-- visible slice of it. hide = period - stay. if stay
-				-- is >= period the window never closes, so stay visible
-				if state.RagePulse and state.PulseEvery > state.PulseStay then
-					if pulseNext == 0 then
-						-- first tick of this activation: appear now
-						pulseVisible = true
-						pulseNext = now + state.PulseStay
-					elseif now >= pulseNext then
-						if pulseVisible then
-							pulseVisible = false
-							pulseNext = now + (state.PulseEvery - state.PulseStay)
+				if state.RagePulse then
+					local held = state.BlinkHeld and UIS:IsKeyDown(state.BlinkHoldKey)
+					local attackPop = now < state.BlinkPopUntil
+					forced = held or attackPop
+
+					if forced then
+						-- manual hold / attack pop overrides the timer: a
+						-- clean pin only while firing, then hide at once
+						blinkArmed   = true
+						blinkExposed = true
+						blinkFlipAt  = now + exposeMs() / 1000
+					elseif lastForced then
+						-- released: hide immediately instead of coasting
+						blinkExposed = false
+						blinkFlipAt  = now + hiddenMs() / 1000
+					elseif not blinkArmed then
+						blinkArmed   = true
+						blinkExposed = false
+						-- random phase: never start every activation the same
+						blinkFlipAt  = now + hiddenMs() * (0.5 + rng:NextNumber() * 0.75) / 1000
+					elseif now >= blinkFlipAt then
+						if blinkExposed then
+							blinkExposed = false
+							blinkFlipAt  = now + hiddenMs() / 1000
 						else
-							pulseVisible = true
-							pulseNext = now + state.PulseStay
+							blinkExposed = true
+							blinkFlipAt  = now + exposeMs() / 1000
 						end
 					end
+					lastForced = forced
 				else
-					pulseVisible = true
-					pulseNext = 0
+					blinkArmed   = false
+					blinkExposed = true
+					lastForced   = false
 				end
 
-				if not pulseVisible then
-					-- hidden window: full jitter far from the target,
-					-- so a counter-cheat has no stable trace to read
-					pcall(applyJitter, rt, hum)
-					task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+				if snapped and blinkExposed and not forced then
+					-- a reset while exposed is a free hit: drop out at once
+					blinkExposed = false
+					blinkFlipAt  = now + hiddenMs() / 1000
+					jitterTick(now)
+				elseif not blinkExposed then
+					-- hidden: full jitter far out, changing point every
+					-- pin tick so a resolver has no smooth track to read
+					if snapped or now >= nextJitterAt then
+						jitterTick(now)
+					end
 				else
 					local tRoot = getTargetRoot()
 
@@ -706,33 +951,48 @@ local function voidHide(character)
 					end
 
 					if tRoot then
-						-- pcall so one bad frame can never kill the loop
-						pcall(function()
-							rt.CFrame   = rageCFrame(tRoot)
-							rt.Anchored = true
-							moveCount = moveCount + 1
-							if hum.Health < hum.MaxHealth then
-								hum.Health = hum.MaxHealth
+						-- a clean pin only on forced (manual/attack) frames.
+						-- timer-exposed frames are decoys a share of the
+						-- time and their facing is yaw-scrambled otherwise,
+						-- so sampling the blink stream yields bad positions
+						if not forced and rng:NextNumber() < state.BlinkDecoy then
+							jitterTick(now)
+						else
+							local cf = rageCFrame(tRoot)
+							if state.RageFace and not forced then
+								cf = cf * CFrame.Angles(0, (rng:NextNumber() * 2 - 1) * 0.9, 0)
 							end
-						end)
-						RunService.Heartbeat:Wait()   -- post-physics, every frame
+							-- pcall so one bad frame can never kill the loop
+							pcall(function()
+								rt.CFrame   = cf
+								rt.Anchored = true
+								expectedPos = rt.Position
+								moveCount = moveCount + 1
+								if hum.Health < hum.MaxHealth then
+									hum.Health = hum.MaxHealth
+								end
+							end)
+						end
 					elseif state.RageTarget and state.RageTarget.Parent then
 						-- hand-picked target is dead and waiting to respawn:
 						-- hand control back to the Main tab so you keep
 						-- moving instead of sitting exposed on the corpse
-						if state.Enabled then
-							pcall(applyJitter, rt, hum)
+						if state.Enabled and (snapped or now >= nextJitterAt) then
+							jitterTick(now)
 						end
-						task.wait(state.PinRate * (0.75 + math.random() * 0.5))
 					else
 						setRage(false)
 					end
 				end
-			elseif state.Enabled then
-				pcall(applyJitter, rt, hum)
-				task.wait(state.PinRate * (0.75 + math.random() * 0.5))
 			else
-				task.wait(state.PinRate * (0.75 + math.random() * 0.5))
+				blinkArmed = false
+				blinkExposed = false
+				if snapped then
+					nextJitterAt = 0   -- forced back: jitter again immediately
+				end
+				if state.Enabled and now >= nextJitterAt then
+					jitterTick(now)
+				end
 			end
 		end
 	end)
@@ -816,7 +1076,8 @@ local function formatPercent(v)
 	return string.format("%d%%", math.floor(v + 0.5))
 end
 
-local function makeSlider(parent, y, labelText, min, max, default, fmt, onChange)
+local function makeSlider(parent, y, labelText, min, max, key, fmt, onChange)
+	local default = state[key]
 	local row = Instance.new("Frame")
 	row.Position = UDim2.fromOffset(10, y)
 	row.Size = UDim2.new(1, -20, 0, 42)
@@ -892,6 +1153,13 @@ local function makeSlider(parent, y, labelText, min, max, default, fmt, onChange
 	end
 
 	slider.set = setFromT
+
+	-- the config tab re-runs these after importing JSON so the knob and
+	-- the label snap to the imported state without rebuilding the menu
+	state._ui[#state._ui + 1] = function()
+		local v = math.clamp(state[key], min, max)
+		setFromT((v - min) / (max - min))
+	end
 
 	hit.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1082,6 +1350,7 @@ local function setEnabled(on)
 		end
 	end
 
+	expectedPos = nil   -- restore moves the root on purpose
 	syncVelocityNoise()
 	refreshToggle()
 	applyCamPolicy()
@@ -1134,11 +1403,11 @@ end)
 refreshToggle()
 
 -- sliders (main tab)
-makeSlider(pageMain, 70,  "Jitter Radius", 1e6,  20e6, state.Distance, formatDistance, function(v) state.Distance = v end)
-makeSlider(pageMain, 114, "Height",        0,    10000, state.Height,  formatHeight,   function(v) state.Height = v end)
-makeSlider(pageMain, 158, "Height Range",  0,    10000, state.HeightJitter, formatHeightRange, function(v) state.HeightJitter = v end)
-makeSlider(pageMain, 202, "Pin Rate",      0.01, 1.0,   state.PinRate,  formatPinRate,  function(v) state.PinRate = v end)
-makeSlider(pageMain, 246, "Underground",   0,    10000, state.Depth,   formatHeight,   function(v) state.Depth = v end)
+makeSlider(pageMain, 70,  "Jitter Radius", 1e6,  20e6, "Distance", formatDistance, function(v) state.Distance = v end)
+makeSlider(pageMain, 114, "Height",        0,    10000, "Height",  formatHeight,   function(v) state.Height = v end)
+makeSlider(pageMain, 158, "Height Range",  0,    10000, "HeightJitter", formatHeightRange, function(v) state.HeightJitter = v end)
+makeSlider(pageMain, 202, "Pin Rate",      0.01, 1.0,   "PinRate",  formatPinRate,  function(v) state.PinRate = v end)
+makeSlider(pageMain, 246, "Underground",   0,    10000, "Depth",   formatHeight,   function(v) state.Depth = v end)
 
 -- ============================================================
 -- velocity noise toggle (main tab)
@@ -1262,7 +1531,7 @@ refreshCamLock()
 
 -- parked look speed, percent of what the game itself uses. only
 -- matters while the camera is parked; 100% matches native feel.
-makeSlider(pageMain, 374, "Cam Sens", 25, 300, state.CamSens,
+makeSlider(pageMain, 374, "Cam Sens", 25, 300, "CamSens",
 	formatPercent, function(v) state.CamSens = v end)
 
 -- ============================================================
@@ -1324,7 +1593,7 @@ outline(targetButton)
 local function cycleTarget()
 	local list = {}
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= player then
+		if p ~= player and not sameTeam(p) then
 			table.insert(list, p)
 		end
 	end
@@ -1351,12 +1620,12 @@ local function formatSpread(v)
 	return string.format("%.2f", v)
 end
 
-local function formatSeconds(v)
-	return string.format("%.1fs", v)
+local function formatMs(v)
+	return string.format("%d ms", math.floor(v + 0.5))
 end
 
-makeSlider(pageRage, 96,  "Rage Radius", 0, 20, state.RageRadius, formatHeight, function(v) state.RageRadius = v end)
-makeSlider(pageRage, 140, "Rage Spread", 0, 3,  state.RageSpread, formatSpread, function(v) state.RageSpread = v end)
+makeSlider(pageRage, 96,  "Rage Radius", 0, 20, "RageRadius", formatHeight, function(v) state.RageRadius = v end)
+makeSlider(pageRage, 140, "Rage Spread", 0, 3,  "RageSpread", formatSpread, function(v) state.RageSpread = v end)
 
 local function makeMiniToggle(y, text, key, x, width, parent)
 	local b = Instance.new("TextButton")
@@ -1391,6 +1660,7 @@ local function makeMiniToggle(y, text, key, x, width, parent)
 	end)
 
 	refresh()
+	state._ui[#state._ui + 1] = refresh
 	return b
 end
 
@@ -1399,12 +1669,12 @@ makeMiniToggle(186, "Contact", "RageContact", 10,  74)
 makeMiniToggle(186, "Lead",    "RageLead",    90,  74)
 makeMiniToggle(186, "Face",    "RageFace",    170, 74)
 
-makeMiniToggle(214, "Pulse", "RagePulse")
+makeMiniToggle(214, "Blink", "RagePulse")
 
-makeSlider(pageRage, 242, "Appear Every", 1,   60, state.PulseEvery, formatSeconds, function(v) state.PulseEvery = v end)
-makeSlider(pageRage, 286, "Stay For",     0.1, 30, state.PulseStay,  formatSeconds, function(v) state.PulseStay = v end)
+makeSlider(pageRage, 242, "Hidden", 60, 2000, "PulseEvery", formatMs, function(v) state.PulseEvery = v end)
+makeSlider(pageRage, 286, "Expose", 20, 300,  "PulseStay",  formatMs, function(v) state.PulseStay = v end)
 
-makeSlider(pageRage, 332, "Ground Bob", 0, 20, state.RageVertical, formatHeight, function(v) state.RageVertical = v end)
+makeSlider(pageRage, 332, "Ground Bob", 0, 20, "RageVertical", formatHeight, function(v) state.RageVertical = v end)
 
 local rageInfo = Instance.new("TextLabel")
 rageInfo.Position = UDim2.fromOffset(10, 378)
@@ -1416,7 +1686,7 @@ rageInfo.TextXAlignment = Enum.TextXAlignment.Left
 rageInfo.TextYAlignment = Enum.TextYAlignment.Top
 rageInfo.TextWrapped = true
 rageInfo.TextColor3 = COLORS.dim
-rageInfo.Text = "Ground Bob measures from the floor under the target: half the frames sit slightly under the surface, half slightly over."
+rageInfo.Text = "Hold E to force a clean expose; click to attack-pop. Timer blink still runs (occasional decoys and long pauses). Ground Bob measures from the floor under the target."
 rageInfo.Parent = pageRage
 
 rageButton.MouseButton1Click:Connect(function()
@@ -1505,9 +1775,9 @@ local function formatLead(v)
 	return string.format("%d ms", math.floor(v * 1000 + 0.5))
 end
 
-makeSlider(pageAim, 104, "FOV",        1,   180, state.AimFov,     formatDegrees, function(v) state.AimFov = v end)
-makeSlider(pageAim, 148, "Smooth",     1,   20,  state.AimSmooth,  formatSmooth,  function(v) state.AimSmooth = v end)
-makeSlider(pageAim, 192, "Prediction", 0,   0.5, state.AimPredict, formatLead,    function(v) state.AimPredict = v end)
+makeSlider(pageAim, 104, "FOV",        1,   180, "AimFov",     formatDegrees, function(v) state.AimFov = v end)
+makeSlider(pageAim, 148, "Smooth",     1,   20,  "AimSmooth",  formatSmooth,  function(v) state.AimSmooth = v end)
+makeSlider(pageAim, 192, "Prediction", 0,   0.5, "AimPredict", formatLead,    function(v) state.AimPredict = v end)
 
 -- silent toggle is custom because it also has to install/uninstall the
 -- mouse spoof hook; a plain state flip would leave the hook running
@@ -1682,7 +1952,7 @@ end
 
 local lastLogText = nil
 task.spawn(function()
-	while gui.Parent do
+	while alive and gui.Parent do
 		if logPanel.Visible then
 			local text = logTextNow()
 			if text ~= lastLogText then
@@ -1837,7 +2107,7 @@ refreshAimPart()
 -- position readout (child of main -> follows the drag)
 -- ============================================================
 local posFrame = Instance.new("Frame")
-posFrame.Size = UDim2.fromOffset(150, 106)
+posFrame.Size = UDim2.fromOffset(150, 124)
 posFrame.Position = UDim2.new(1, 8, 0, 0)
 posFrame.BackgroundColor3 = COLORS.bg
 posFrame.BorderSizePixel = 0
@@ -1874,15 +2144,17 @@ local xLabel = coordRow(28, "X")
 local yLabel = coordRow(46, "Y")
 local zLabel = coordRow(64, "Z")
 local movesLabel = coordRow(82, "MOVES")
+local snapsLabel = coordRow(100, "SNAPS")
 
 task.spawn(function()
-	while true do
+	while alive do
 		if root and root.Parent then
 			local p = root.Position
 			xLabel.Text = string.format("X   %d", math.floor(p.X + 0.5))
 			yLabel.Text = string.format("Y   %d", math.floor(p.Y + 0.5))
 			zLabel.Text = string.format("Z   %d", math.floor(p.Z + 0.5))
 			movesLabel.Text = string.format("MOVES  %d", moveCount)
+			snapsLabel.Text = string.format("SNAPS  %d", snapCount)
 		end
 		if state.RageTarget and not state.RageTarget.Parent then
 			state.RageTarget = nil
@@ -2075,7 +2347,7 @@ local function probeHealth(target, char, hum)
 end
 
 task.spawn(function()
-	while true do
+	while alive do
 		local ok, err = pcall(function()
 			local now    = os.clock()
 			local target = state.RageTarget
@@ -2368,7 +2640,7 @@ refreshCamFromState()
 -- feature is off (respawning under a parked camera, a game script
 -- that latched the type, a failed restore), hand it back
 task.spawn(function()
-	while true do
+	while alive do
 		task.wait(1)
 		if camFrozenPos == nil and camera
 			and camera.CameraType == Enum.CameraType.Scriptable then
@@ -2471,35 +2743,47 @@ local function pickAim(fovDeg)
 	return best
 end
 
--- silent aim does not care where you look, only how close they are.
--- cached for 50ms: games read Mouse.Hit every frame, and a raycast
+-- silent aim does not care where you look or how far the target is:
+-- the server validates the remote call, not your camera. no range cap
+-- and no wall raycast here, otherwise a target parked millions of
+-- studs out of the map is invisible to the hook. cached briefly:
+-- games read Mouse.Hit every frame, and re-walking the player list
 -- per property read is what made the menu feel dead.
 local silentCache, silentCacheAt = nil, 0
 
 local function pickSilent()
 	local now = os.clock()
-	if silentCache and silentCache.Parent and now - silentCacheAt < 0.05 then
-		return silentCache
+	if silentCache and now - silentCacheAt < 0.02 and silentCache.Parent then
+		local hum = silentCache.Parent:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 then
+			return silentCache
+		end
 	end
 
-	local focus = state.AimTarget
-	if focus and focus.Parent then
+	-- rage target first, then hand-picked aim target; fall through if
+	-- the focus is dead so a rage+silent setup rolls to the next kill
+	local focus
+	if state.RageOn and state.RageTarget and state.RageTarget.Parent then
+		focus = state.RageTarget
+	elseif state.AimTarget and state.AimTarget.Parent then
+		focus = state.AimTarget
+	end
+	if focus then
 		local part = aimPartOf(focus)
-		if part and visible(part) then
+		if part then
 			silentCache, silentCacheAt = part, now
 			return part
 		end
-		return nil
 	end
 
 	local origin = camera and camera.CFrame.Position or Vector3.zero
-	local best, bestDist = nil, AimRange
+	local best, bestDist = nil, math.huge
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= player and not isTeammate(plr) then
 			local part = aimPartOf(plr)
 			if part then
 				local d = (part.Position - origin).Magnitude
-				if d <= bestDist and visible(part) then
+				if d < bestDist then
 					best, bestDist = part, d
 				end
 			end
@@ -2701,6 +2985,17 @@ do
 			end)
 		end
 
+		-- panic path: raw metatable back, no wrapper left behind
+		uninstallHooks = function()
+			pcall(function()
+				setreadonly(mt, false)
+				mt.__namecall = oldNamecall
+				mt.__index = oldIndex
+				setreadonly(mt, true)
+			end)
+			mouseHooked = false
+		end
+
 		setreadonly(mt, true)
 		return true
 	end)
@@ -2724,7 +3019,7 @@ local dragOffset = Vector2.zero
 
 -- clicks on the tab buttons must not start a drag
 local function overControl(screenPos)
-	for _, b in ipairs({ tabMainButton, tabRageButton, tabAimButton }) do
+	for _, b in ipairs({ tabMainButton, tabRageButton, tabAimButton, TABS.cfg.button }) do
 		local p = b.AbsolutePosition
 		local s = b.AbsoluteSize
 		if screenPos.X >= p.X and screenPos.X <= p.X + s.X
@@ -2761,6 +3056,96 @@ UIS.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1
 		or input.UserInputType == Enum.UserInputType.Touch then
 		draggingMenu = false
+	end
+end)
+
+-- ============================================================
+-- panic / unload: one key restores the client state and kills
+-- every loop, hook, render binding and the GUI
+-- ============================================================
+local function panic()
+	if not alive then return end
+	alive = false
+
+	pcall(setRage, false)
+	pcall(setEnabled, false)
+	state.Enabled  = false
+	state.RageOn   = false
+	state.AimOn    = false
+	state.SilentOn = false
+	state.BlinkHeld = false
+	state.BlinkPopUntil = 0
+
+	pcall(setSilentActive, false)
+	pcall(uninstallHooks)
+	if camFrozenPos then
+		pcall(setCamLock, false)
+	end
+	pcall(function()
+		RunService:UnbindFromRenderStep("VoidHideCamPark")
+	end)
+	if sampleConn then
+		pcall(function() sampleConn:Disconnect() end)
+		sampleConn = nil
+	end
+	if historyConn then
+		pcall(function() historyConn:Disconnect() end)
+		historyConn = nil
+	end
+
+	if root and root.Parent then
+		pcall(function()
+			if savedCFrame then
+				root.CFrame = savedCFrame
+			end
+			root.Anchored = false
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+		if humanoid then
+			pcall(function()
+				humanoid.AutoRotate = true
+				setJitterStates(humanoid, false)
+				if humanoid.Health < humanoid.MaxHealth then
+					humanoid.Health = humanoid.MaxHealth
+				end
+			end)
+		end
+	end
+	pcall(syncVelocityNoise)
+	pcall(function() gui:Destroy() end)
+	print("[VoidHide] panic: restored")
+end
+
+UIS.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard
+		and input.KeyCode == Enum.KeyCode.End then
+		panic()
+	end
+end)
+
+-- ============================================================
+-- blink manual controls: hold BlinkHoldKey for a clean expose,
+-- left click for a short attack-triggered pop. Both override the
+-- timer only while Rage + Blink are on; the loop self-heals the
+-- hold flag with UIS:IsKeyDown in case a release event is lost.
+-- ============================================================
+UIS.InputBegan:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if input.KeyCode == state.BlinkHoldKey and not processed then
+			state.BlinkHeld = true
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1
+		and not processed and state.RageOn and state.RagePulse then
+		local win = math.max(state.PulseStay, netPing * 1000 + 30) / 1000
+		state.BlinkPopUntil = math.max(state.BlinkPopUntil, os.clock() + win)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard
+		and input.KeyCode == state.BlinkHoldKey then
+		state.BlinkHeld = false
 	end
 end)
 
@@ -2818,6 +3203,256 @@ UIS.InputBegan:Connect(function(input, processed)
 end)
 
 -- ============================================================
+-- config tab: the persisted settings as plain JSON text. Export
+-- fills the box from the live state, Copy puts it on the clipboard,
+-- Apply parses JSON pasted into the box. Wrapped in an IIFE so the
+-- widget locals live in their own function, not the main chunk.
+-- ============================================================
+;(function()
+	local page = Instance.new("Frame")
+	page.Position = UDim2.fromOffset(0, 30)
+	page.Size = UDim2.new(1, 0, 1, -30)
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.Parent = main
+
+	local cfgTabButton = makeTab("Cfg", 158, 46)
+	TABS.cfg = { page = page, button = cfgTabButton }
+	cfgTabButton.MouseButton1Click:Connect(function()
+		selectTab("cfg")
+	end)
+
+	local function makeBtn(text, x, y, w)
+		local b = Instance.new("TextButton")
+		b.Position = UDim2.fromOffset(x, y)
+		b.Size = UDim2.fromOffset(w, 24)
+		b.BackgroundColor3 = COLORS.panel
+		b.BorderSizePixel = 0
+		b.Font = Enum.Font.GothamMedium
+		b.TextSize = 10
+		b.AutoButtonColor = false
+		b.TextColor3 = COLORS.text
+		b.Text = text
+		b.Parent = page
+		corner(b, 5)
+		outline(b)
+		return b
+	end
+
+	local box = Instance.new("TextBox")
+	box.Position = UDim2.fromOffset(10, 8)
+	box.Size = UDim2.new(1, -20, 0, 280)
+	box.BackgroundColor3 = COLORS.panel
+	box.BorderSizePixel = 0
+	box.Font = Enum.Font.Code
+	box.TextSize = 10
+	box.TextColor3 = COLORS.text
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextYAlignment = Enum.TextYAlignment.Top
+	box.TextWrapped = true
+	box.MultiLine = true
+	box.ClearTextOnFocus = false
+	box.PlaceholderText = '{"Version": 2}'
+	box.Text = ""
+	box.Parent = page
+	corner(box, 5)
+	outline(box)
+
+	local status = Instance.new("TextLabel")
+	status.Position = UDim2.fromOffset(10, 356)
+	status.Size = UDim2.new(1, -20, 0, 52)
+	status.BackgroundTransparency = 1
+	status.Font = Enum.Font.Gotham
+	status.TextSize = 10
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.TextYAlignment = Enum.TextYAlignment.Top
+	status.TextWrapped = true
+	status.TextColor3 = COLORS.dim
+	status.Text = "Export puts the live settings in the box; Copy copies that JSON; Apply loads JSON pasted here. Import never turns Feature, Aimbot or Silent on."
+	status.Parent = page
+
+	local exportB = makeBtn("Export", 10, 294, 76)
+	local copyB   = makeBtn("Copy", 92, 294, 76)
+	local applyB  = makeBtn("Apply", 174, 294, 76)
+	local saveB   = makeBtn("Save File", 10, 324, 76)
+	local loadB   = makeBtn("Load File", 92, 324, 76)
+	local pasteB  = makeBtn("Paste", 174, 324, 76)
+
+	local function say(msg)
+		status.Text = msg
+	end
+
+	-- same keys, same shape, same clamps as the file loader
+	local function encode()
+		local data = {}
+		for _, spec in ipairs(CONFIG_KEYS) do
+			data[spec[1]] = state[spec[1]]
+		end
+		data.Keybind = state.Keybind and state.Keybind.Name or "V"
+		data.Version = 2
+		local ok, raw = pcall(function()
+			return game:GetService("HttpService"):JSONEncode(data)
+		end)
+		if ok and type(raw) == "string" then
+			return raw
+		end
+		return "{}"
+	end
+
+	-- register every existing widget refresher once so Apply can push the
+	-- imported state onto the sliders, mini toggles and custom buttons
+	for _, fn in ipairs({
+		refreshToggle, refreshVelocity, refreshVertical, refreshCamLock, refreshDebug,
+		rageRefresh, refreshTarget, refreshAim, refreshAimTarget, refreshAimPart,
+		refreshSilent, refreshKeybind,
+	}) do
+		state._ui[#state._ui + 1] = fn
+	end
+
+	local function applyFromText(raw)
+		local okDec, data = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(raw)
+		end)
+		if not okDec or type(data) ~= "table" then
+			return false, "bad JSON - paste one JSON object (keys in quotes)"
+		end
+
+		local applied = 0
+		for _, spec in ipairs(CONFIG_KEYS) do
+			local name, kind = spec[1], spec[2]
+			local v = data[name]
+			if kind == "number" then
+				if type(v) == "number" and v == v then
+					state[name] = math.clamp(v, spec[3], spec[4])
+					applied = applied + 1
+				end
+			elseif kind == "boolean" then
+				if type(v) == "boolean" then
+					state[name] = v
+					applied = applied + 1
+				end
+			elseif kind == "part" then
+				if type(v) == "string" and AIM_PART_SET[v] then
+					state.AimPart = v
+					applied = applied + 1
+				end
+			end
+		end
+
+		if type(data.Keybind) == "string" then
+			local okCode, code = pcall(function()
+				return Enum.KeyCode[data.Keybind]
+			end)
+			if okCode and code then
+				state.Keybind = code
+			end
+		end
+
+		-- Enabled / AimOn / SilentOn are runtime toggles and not in
+		-- CONFIG_KEYS, so a pasted JSON cannot arm anything
+		for _, fn in ipairs(state._ui) do
+			pcall(fn)
+		end
+		pcall(syncVelocityNoise)
+		pcall(applyCamPolicy)
+		markDirty()
+		return true, applied
+	end
+
+	exportB.MouseButton1Click:Connect(function()
+		box.Text = encode()
+		say("Exported live settings into the box. Copy it or save the file.")
+	end)
+
+	copyB.MouseButton1Click:Connect(function()
+		local text = box.Text
+		local copied = false
+		pcall(function()
+			if type(setclipboard) == "function" then
+				setclipboard(text)
+				copied = true
+			elseif type(toclipboard) == "function" then
+				toclipboard(text)
+				copied = true
+			elseif type(writeclipboard) == "function" then
+				writeclipboard(text)
+				copied = true
+			end
+		end)
+		say(copied and "Copied JSON to clipboard." or "No clipboard function in this executor.")
+	end)
+
+	applyB.MouseButton1Click:Connect(function()
+		local ok, res = applyFromText(box.Text)
+		if ok then
+			say("Applied " .. tostring(res) .. " fields; sliders and toggles now match. Feature/Aimbot/Silent stayed as they were.")
+		else
+			say(tostring(res))
+		end
+	end)
+
+	saveB.MouseButton1Click:Connect(function()
+		if type(writefile) ~= "function" then
+			say("writefile is not available in this executor; use Copy instead.")
+			return
+		end
+		local okDec, data = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(box.Text)
+		end)
+		if not okDec or type(data) ~= "table" then
+			say("Box does not contain a JSON object - nothing saved.")
+			return
+		end
+		local okWrite, err = pcall(writefile, CONFIG_FILE, box.Text)
+		if okWrite then
+			say("Saved box to " .. CONFIG_FILE .. ". It loads next time the script starts.")
+		else
+			say("writefile failed: " .. tostring(err))
+		end
+	end)
+
+	loadB.MouseButton1Click:Connect(function()
+		if type(readfile) ~= "function" then
+			say("readfile is not available in this executor; paste the JSON instead.")
+			return
+		end
+		if type(isfile) == "function" then
+			local okExists, exists = pcall(isfile, CONFIG_FILE)
+			if not okExists or not exists then
+				say("No " .. CONFIG_FILE .. " in the executor workspace yet.")
+				return
+			end
+		end
+		local okRead, raw = pcall(readfile, CONFIG_FILE)
+		if okRead and type(raw) == "string" and raw ~= "" then
+			box.Text = raw
+			say("Loaded " .. CONFIG_FILE .. " into the box. Press Apply to use it.")
+		else
+			say("Could not read " .. CONFIG_FILE .. ".")
+		end
+	end)
+
+	pasteB.MouseButton1Click:Connect(function()
+		local raw = nil
+		pcall(function()
+			if type(getclipboard) == "function" then
+				raw = getclipboard()
+			elseif type(readclipboard) == "function" then
+				raw = readclipboard()
+			end
+		end)
+		if type(raw) == "string" and raw ~= "" then
+			box.Text = raw
+			say("Pasted clipboard into the box. Press Apply.")
+		else
+			say("No clipboard reader in this executor - tap the box and paste manually, then Apply.")
+		end
+	end)
+
+	box.Text = encode()
+end)()
+
+-- ============================================================
 -- start: all UI exists before this point, so nothing that yields
 -- can delay it
 -- ============================================================
@@ -2872,7 +3507,7 @@ end)
 -- games and anti-cheats do sweep PlayerGui; if the ScreenGui is ripped
 -- out from under us, put it back instead of losing the whole menu
 task.spawn(function()
-	while true do
+	while alive do
 		task.wait(1)
 		local ok = pcall(function()
 			if not gui.Parent then
