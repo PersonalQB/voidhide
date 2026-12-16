@@ -1060,7 +1060,9 @@ local function updateHpWidget(e, cam)
 	end
 	local shiftPx = (HP_LABEL_H + 2) * 0.5
 	local shiftWorld = focal > 0 and (shiftPx * dist / focal) or 0
-	local desired = bodyCenter - flat * HP_SIDE_GAP + Vector3.new(0, shiftWorld, 0)
+	-- widget center sits half the label strip BELOW body center so the bar
+	-- (top portion of the widget) aligns with the body, label hangs under feet
+	local desired = bodyCenter - flat * HP_SIDE_GAP - Vector3.new(0, shiftWorld, 0)
 	e.hpBb.StudsOffsetWorldSpace = desired - head.Position
 end
 
@@ -2873,4 +2875,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v44 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with per-frame square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v45 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with per-frame square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

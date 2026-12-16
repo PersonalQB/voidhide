@@ -2,8 +2,8 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (per-frame health widget tracking, smooth movement, `v44`)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=44"))()`
+Last reviewed: 2026-12-15 (health bar vertical alignment fix, `v45`)
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=45"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 >
@@ -172,6 +172,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 14. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-15** — ESP health bar drifting upward with distance fixed: the half-label-strip vertical compensation was applied with the wrong sign (+shiftWorld), pushing the bar up (and the fixed pixel offset looked worse the smaller the far target got); now shifted DOWN by half the label strip so bar center = body center and the HP label hangs below the feet. Version `v45`.
 - **2026-12-15** — ESP health widget no longer choppy when moving: placement/height moved out of the 0.15s `updateEsp` tick into `updateHpWidget(e, cam)` called every render frame; bounding box cached (`worldH`, center offset relative to `HumanoidRootPart`) at the ESP tick, live root position per frame; `pcall` per entry in render. Version `v44`.
 - **2026-12-15** — ESP health bar: removed `UICorner` from track/fill (square corners); far-distance fix: min bar height 24 → 8px, bar width tapers `clamp(bodyPx * 0.03, 2, 5)`, HP text size tapers `clamp(bodyPx * 0.045, 7, 11)` so distant targets no longer get an oversized bar/text covering the name. Version `v43`.
 - **2026-12-15** — ESP health bar slanted was wrong: `HP_BAR_ANGLE` 18 → 0 so the body-height bar is upright; HP number still below. Version `v42`.
