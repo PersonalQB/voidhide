@@ -833,6 +833,14 @@ local function barColor(frac)
 	return red:Lerp(yellow, frac * 2)
 end
 
+-- Health widget geometry (pixels). Height is recomputed per player so the bar
+-- matches the character's on-screen body height at any distance.
+local HP_W = 40
+local HP_BAR_H = 120
+local HP_LABEL_H = 12
+local HP_BAR_ANGLE = 18
+local HP_SIDE_GAP = 1.75
+
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_cham"
@@ -868,37 +876,31 @@ local function makeEsp(plr, char, head)
 	lbl.Text = plr.Name
 	lbl.Parent = bb
 
-	-- health widget: separate billboard pinned beside the torso/hip,
-	-- not part of the name plate, so the bar hugs the body at every range
+	-- health widget: separate billboard pinned left of the body, spanning the
+	-- projected body height; world offset + pixel height are refreshed in updateEsp
 	local hpBb = Instance.new("BillboardGui")
 	hpBb.Name = "hsaim_hp"
-	hpBb.Size = UDim2.fromOffset(20, 136)
-	hpBb.StudsOffset = Vector3.new(-0.85, -1.1, 0)
+	hpBb.Size = UDim2.fromOffset(HP_W, HP_BAR_H + HP_LABEL_H + 2)
 	hpBb.AlwaysOnTop = true
 	hpBb.LightInfluence = 0
 	hpBb.Adornee = head
 	hpBb.Parent = head
 
-	-- root frame keeps content centered so UIScale grows/shrinks the whole
-	-- widget around its anchor as the target gets closer/farther
 	local root = Instance.new("Frame")
 	root.Name = "root"
 	root.AnchorPoint = Vector2.new(0.5, 0.5)
 	root.Position = UDim2.fromScale(0.5, 0.5)
-	root.Size = UDim2.fromOffset(20, 136)
+	root.Size = UDim2.fromOffset(HP_W, HP_BAR_H + HP_LABEL_H + 2)
 	root.BackgroundTransparency = 1
 	root.BorderSizePixel = 0
 	root.Parent = hpBb
 
-	local uiScale = Instance.new("UIScale")
-	uiScale.Name = "scale"
-	uiScale.Scale = 1
-	uiScale.Parent = root
-
 	local track = Instance.new("Frame")
 	track.Name = "bar"
-	track.Position = UDim2.fromOffset(8, 0)
-	track.Size = UDim2.fromOffset(5, 120)
+	track.AnchorPoint = Vector2.new(0.5, 0)
+	track.Position = UDim2.fromOffset(HP_W * 0.5, 0)
+	track.Size = UDim2.fromOffset(5, HP_BAR_H)
+	track.Rotation = HP_BAR_ANGLE
 	track.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
 	track.BackgroundTransparency = 0.35
 	track.BorderSizePixel = 0
@@ -931,8 +933,8 @@ local function makeEsp(plr, char, head)
 
 	local hpLbl = Instance.new("TextLabel")
 	hpLbl.Name = "hp"
-	hpLbl.Position = UDim2.fromOffset(0, 122)
-	hpLbl.Size = UDim2.fromOffset(20, 12)
+	hpLbl.Position = UDim2.fromOffset(0, HP_BAR_H + 2)
+	hpLbl.Size = UDim2.fromOffset(HP_W, HP_LABEL_H)
 	hpLbl.BackgroundTransparency = 1
 	hpLbl.Font = Enum.Font.GothamMedium
 	hpLbl.TextSize = 11
@@ -943,15 +945,8 @@ local function makeEsp(plr, char, head)
 	hpLbl.Text = ""
 	hpLbl.Parent = root
 
-	return { char = char, hl = hl, bb = bb, hpBb = hpBb, hpScale = uiScale, lbl = lbl, hpLbl = hpLbl, barFill = fill }
+	return { char = char, hl = hl, bb = bb, hpBb = hpBb, root = root, track = track, lbl = lbl, hpLbl = hpLbl, barFill = fill }
 end
-
--- Reference distance (studs) where the health widget renders at 1x.
--- Reciprocal falloff matches perspective: close targets get a bigger bar,
--- far ones shrink, clamped so it never vanishes or swamps the screen.
-local HP_SCALE_REF_DIST = 22
-local HP_SCALE_MIN = 0.45
-local HP_SCALE_MAX = 1.75
 
 local function updateEsp()
 	if not CONFIG.ESP then
@@ -998,13 +993,52 @@ local function updateEsp()
 
 			local cam = workspace.CurrentCamera
 			if cam then
-				local ok, dist = pcall(function()
-					return (head.Position - cam.CFrame.Position).Magnitude
+				local rootPart = char:FindFirstChild("HumanoidRootPart") or head
+				local bodyCenter = rootPart.Position
+				local worldH = 5.5
+				local okBox, bboxCF, bboxSize = pcall(function()
+					return char:GetBoundingBox()
 				end)
-				if ok and dist then
-					local k = HP_SCALE_REF_DIST / math.max(dist, 1)
-					e.hpScale.Scale = math.clamp(k, HP_SCALE_MIN, HP_SCALE_MAX)
+				if okBox and bboxCF and bboxSize then
+					bodyCenter = bboxCF.Position
+					worldH = bboxSize.Y
 				end
+				local camPos = cam.CFrame.Position
+				local dist = math.max((bodyCenter - camPos).Magnitude, 1)
+				local focal = (math.max(cam.ViewportSize.Y, 1) * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5)
+				local bodyPx = worldH * focal / dist
+				local okProj, topPt, botPt = pcall(function()
+					return cam:WorldToViewportPoint(bodyCenter + Vector3.new(0, worldH * 0.5, 0)),
+						cam:WorldToViewportPoint(bodyCenter - Vector3.new(0, worldH * 0.5, 0))
+				end)
+				if okProj and topPt and botPt and topPt.Z > 0 and botPt.Z > 0 then
+					local projected = math.abs(botPt.Y - topPt.Y)
+					if projected > 4 then
+						bodyPx = projected
+					end
+				end
+				bodyPx = math.clamp(bodyPx, 24, 600)
+				local totalH = bodyPx + HP_LABEL_H + 2
+				e.hpBb.Size = UDim2.fromOffset(HP_W, totalH)
+				e.root.Size = UDim2.fromOffset(HP_W, totalH)
+				e.track.Size = UDim2.fromOffset(5, bodyPx)
+				-- label hugs the bottom of the rotated bar, unrotated
+				local barBottom = bodyPx * math.cos(math.rad(HP_BAR_ANGLE))
+				e.hpLbl.Position = UDim2.fromOffset(0, barBottom + 2)
+
+				-- left of the body on screen (camera-relative so it stays on the
+				-- left side from every viewing angle), centered on the body height
+				local right = cam.CFrame.RightVector
+				local flat = Vector3.new(right.X, 0, right.Z)
+				if flat.Magnitude > 0.001 then
+					flat = flat.Unit
+				else
+					flat = Vector3.new(1, 0, 0)
+				end
+				local shiftPx = (HP_LABEL_H + 2) * 0.5
+				local shiftWorld = focal > 0 and (shiftPx * dist / focal) or 0
+				local desired = bodyCenter - flat * HP_SIDE_GAP + Vector3.new(0, shiftWorld, 0)
+				e.hpBb.StudsOffsetWorldSpace = desired - head.Position
 			end
 			e.hl.FillColor = col
 			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
@@ -2823,4 +2857,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v40 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with detached side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v41 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with diagonal body-height side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
