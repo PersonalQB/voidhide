@@ -6,6 +6,8 @@ Last reviewed: 2026-12-15 (health bar bright green→yellow→red ramp + outline
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=40"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
+>
+> **Push reminder:** local edits do nothing for the user — the loadstring pulls from GitHub `main`. `git add hsaim.lua hsaim-status.md && git commit && git push`, then confirm the raw URL serves the new `vNN` before replying.
 
 ---
 
@@ -204,6 +206,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Notes for follow-up agents
 
 - **Always update this file** after any change to `hsaim.lua`: edit Done log, Good/Bad, backlog. Keep it short and factual.
+- **Always commit AND push `hsaim.lua` after editing.** The user loads `https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=N`, which only serves what is pushed to `main`. Local edits alone mean the user's game keeps running the old version (this happened: v35–v39 were local-only, raw stayed on v34 and the user saw the stale ESP). After pushing, verify the raw URL actually serves the expected version (grep the `[hsaim] vNN loaded` print via `Invoke-WebRequest` with a cache-buster) before telling the user it's ready. Commit only `hsaim.lua` + `hsaim-status.md` unless asked; leave `voidhide.lua`/`voidhide-status.md` alone.
 - User is on **mobile** (no console copy, no END key) — every new action needs a menu button or `getgenv()` hook, and diagnostics need the `F8` panel + copy button or a similar UI.
 - Use tabs, `pcall` around engine reads, comments explain why.
 - `Reload` fetches raw GitHub with a cache-buster query; the `?v=N` in the loadstring is only CDN cache-busting, the script's own version is the `print("[hsaim] vNN loaded...")` string. Bump it on every push.
