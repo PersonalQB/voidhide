@@ -125,9 +125,12 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Mobile executor file persistence is unverified** (`config file: exists= size=` in F8 dump). If it writes to a per-session folder, only the in-session `MEM` cache restores; settings are lost on rejoin.
 - **`Reload` depends on `game:HttpGet`/`request` inside a running script**; some mobile executors block it (button shows `reload failed: fetch failed`).
 - **`hsaim_mem` lives in `getgenv()`** — if the executor wipes `getgenv` or uses a different global env per execution, memory cache is gone.
+- **Auto-replace depends on the previous instance exposing `getgenv().hsaim_unload`**: if the old instance crashed before defining it, rerunning the loadstring still hits `already loaded` and returns; clear `hsaim_loaded` manually or rejoin.
 - **Config file has no schema version migration beyond rejecting non-v2 header.**
 - **`MaxDistance` not exposed in UI** (1500 studs hardcoded default).
 - **`AimPart` head-fallback logic duplicates** in `rollPart`/`headPart`/`bodyPart`.
+- **ESP has no distance cull and no scale control**: every visible player gets a tag regardless of range, and the 120×58 BillboardGui uses fixed pixel offsets, so names can crowd on distant targets. Text relies on a dark stroke for legibility because the card backdrop was removed.
+- **ESP bar is anchored to the head billboard**, so it sits relative to the tag/character center; it is not a true screen-space side bar and can overlap the character silhouette at some angles.
 
 ### Code structure
 - **Single file ~2.6k lines**, menu builder and render loop share many top-level locals.
@@ -144,6 +147,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 2. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after v28's ray gate.
 3. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
 4. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
+5. **ESP pass after live look**: check name/bar alignment at distance and in cars, decide whether to add a distance cull, `StudsOffsetWorldSpace`, or a scale option.
 
 ### Aim tuning
 5. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
@@ -156,6 +160,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 10. `randomPart`/`headStreak` per-player cap option.
 11. Repo syntax check script (`luaparser` one-liner is currently ad-hoc).
 12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
+13. Surface failed auto-replace in HUD (`old instance has no unload - clear hsaim_loaded`) instead of only a warn.
+14. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
 - **2026-12-15** — Running the loadstring while an older hsaim is already active now auto-unloads the old instance (via `getgenv().hsaim_unload`) instead of returning "already loaded" and leaving stale menu/ESP on screen. Version `v33`.
