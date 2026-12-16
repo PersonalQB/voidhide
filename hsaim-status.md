@@ -2,8 +2,8 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (vehicle layer-pierce + seated-origin silent aim fix, `v34`)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=34"))()`
+Last reviewed: 2026-12-15 (health bar bright green→yellow→red ramp + outline, `v40`)
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=40"))()`
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 
@@ -37,7 +37,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 | Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
 | Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
 | Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. Vehicle shots pierce car layers one part at a time and always return a real hit to the game. |
-| ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + no-backdrop BillboardGui (120×58): centered Gotham name on top, 4×28 vertical health bar on the left side (fills bottom-up), HP number under the bar; muted mint→amber→coral health ramp, refreshed every 0.15s. |
+| ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + two separate no-backdrop BillboardGuis: centered Gotham name plate above the head (120×18), and a detached health widget (20×136) pinned beside the body (`StudsOffset` X −0.85, Y −1.1) holding a tall body-height 5×120 vertical bar (fills bottom-up, thin black outline) with the HP number under it; bar color is bright green→yellow→red (`barColor`), chams keep the muted mint→amber→coral ramp (`healthColor`); widget scales with camera distance via `UIScale` (`22 / dist`, clamped 0.45–1.75); refreshed every 0.15s. |
 | Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
 | Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
 | Config | `hsaim_config.txt` (`hsaim_config v2` line format, enums as `enum:KeyCode:Name` via `tostring`), plus in-session memory cache `getgenv().hsaim_mem`. Debounced 0.25s autosave. |
@@ -70,7 +70,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 10. Aim state: `aiming`, `toggled`, `locked`, `aimCFrame`, `smoothPos`, `lastTargetPart`, `AIM_POS_STABILIZE = 28`
 11. Silent state: `silentPos`, `silentPart`, `silentChar`, `silentHum`, `silentVehicle`, `silentShots`, `silentVehicleExcluded`, `silentScreen`, `internalRay`, `hookState`, `setMouseHook` placeholder
 12. `scoreFor`, `getTarget` (sticky: Screen = early return, Distance/Health = 15% hysteresis candidate; per-player `pcall` via `safeResolve`/`safeResolveWide`; `randomPart` reset on new target / no target)
-13. ESP: `healthColor`, `clearEsp`, `makeEsp`, `updateEsp` (no backdrop; name top, vertical left bar, HP number bottom)
+13. ESP: `healthColor`, `destroyEspEntry`, `clearEsp`, `makeEsp`, `updateEsp` (no backdrop; name plate billboard above head, separate health billboard pinned beside the shoulder with vertical bar + HP number)
 14. `aimCamera` (camera fallback: screen offset → yaw/pitch, far snap, angle clamp 0.75 rad per frame)
 15. `steerMouse` (mouse aim: feedback loop, adaptive `mouseGain` 0.06–3, distance-aware `tolPx` dead zone, sub-pixel accumulator `mAccX/mAccY`, camera FOV/type change resets gain, stall detector falls back after ~90 frames)
 16. `render(dt)` — target resolve, smoothPos filter, aim write, silent point + `silentScreen`, `setMouseHook`, FOV ring, HUD text, ESP refresh
@@ -99,7 +99,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
 - **In-car targets handled, without breaking the fire loop**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan near the hit), `silentChar` comes from `Player.Character` so car systems that parent the seated character under the car model no longer confuse it, and the redirected shot *pierces one part at a time* (≤ `SilentPierceDepth` layers) instead of deleting the whole vehicle from the game's raycast. The shooter's own car is pierceable too. If the redirect returns nothing the game's own shot is handed back untouched, so the weapon can never wedge on a `nil` hit. F8 dump shows `silent: vehicle= char= shots= hits= pierced=`.
 - **Loadstring reruns replace the old instance**: if `getgenv().hsaim_loaded` is set, the new script calls the previous `hsaim_unload()` instead of silently returning, so updated menu/ESP code actually appears without rejoining.
-- **ESP is no-backdrop and readable**: `Highlight` chams with 84% fill transparency; BillboardGui has no card/background, just a centered Gotham name (with dark text stroke), a 4×28 vertical health bar on the left filling bottom-up, and the HP number under the bar. Health color is a muted mint→amber→coral ramp shared by bar and chams.
+- **ESP is no-backdrop and readable**: `Highlight` chams with 84% fill transparency. Name plate (120×18) and health widget (34×44, bar + HP number) are now two independent BillboardGuis; the health widget uses `StudsOffset` X −1.05 so the bar hugs the player's shoulder instead of floating at the far left edge of the wide tag. Bar color is a bright green→yellow→red ramp with a black outline; chams keep the muted mint→amber→coral ramp.
 - **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
 - **Shot path measured, not guessed**: a purpose-built probe (`hsprobe.lua`) counted live engine calls; no decompiling needed (decompiling 42,570 ModuleScripts crashed the mobile client twice).
 
@@ -136,7 +136,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **`MaxDistance` not exposed in UI** (1500 studs hardcoded default).
 - **`AimPart` head-fallback logic duplicates** in `rollPart`/`headPart`/`bodyPart`.
 - **ESP has no distance cull and no scale control**: every visible player gets a tag regardless of range, and the 120×58 BillboardGui uses fixed pixel offsets, so names can crowd on distant targets. Text relies on a dark stroke for legibility because the card backdrop was removed.
-- **ESP bar is anchored to the head billboard**, so it sits relative to the tag/character center; it is not a true screen-space side bar and can overlap the character silhouette at some angles.
+- **ESP health widget is anchored to the head billboard** (`StudsOffset` X −0.85, Y −1.1) — it follows the player on screen but its offset is camera-plane studs, so apparent gap depends on camera FOV/zoom and rig width; side (left/right), gap, bar dimensions (5×120) and scale constants (`HP_SCALE_REF_DIST = 22`, min 0.45, max 1.75) are hardcoded, not configurable. Name plate does not scale with distance.
 
 ### Code structure
 - **Single file ~2.6k lines**, menu builder and render loop share many top-level locals.
@@ -170,6 +170,12 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 14. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-15** — ESP health bar recolored to bright green→bright yellow→bright red (`barColor`), with 1px black `UIStroke` outline on the track; chams still use the muted `healthColor` ramp. Version `v40`.
+- **2026-12-15** — ESP health widget restyled to reference: tall thin body-height bar (5×120 in a 20×136 widget) spanning roughly shoulder-to-feet beside the left side of the player; `StudsOffset` X −0.85, Y −1.1; HP number stays under the bar. Version `v39`.
+- **2026-12-15** — ESP health widget pulled in tight to the body: `StudsOffset` X −0.75 → −0.25 (approx 3× smaller screen gap), Y stays −1.2. Version `v38`.
+- **2026-12-15** — ESP health widget now scales with camera distance: contents wrapped in a centered `root` Frame with `UIScale`; each refresh sets `Scale = clamp(22 / dist, 0.45, 1.75)` so near players get a larger bar/HP number and far players a smaller one. Version `v37`.
+- **2026-12-15** — ESP health widget moved closer and lower: `StudsOffset` X −1.05/Y 0.15 → X −0.75/Y −1.2, so the bar sits beside the torso/hip instead of up at shoulder height. Version `v36`.
+- **2026-12-15** — ESP health split from the name plate: name is its own 120×18 BillboardGui above the head; bar + HP number live in a separate 34×44 BillboardGui anchored beside the shoulder (`StudsOffset` X −1.05, Y 0.15) so the bar sits close to the player instead of at the far left edge of a 120px tag. `destroyEspEntry` centralises teardown of chams/name/health GUIs. Version `v35`.
 - **2026-12-15** — Seated / in-car silent aim fix. (a) The redirected shot no longer excludes the whole vehicle model; it pierces the individual car parts in the line of fire (`paramsWith` + `pierce`, `SilentPierceDepth` = 3, persisted, range 1–6) and, when the redirect finds nothing, returns the game's own untouched `Raycast` result so the fire loop cannot wedge on a `nil` hit — this was the "one shot then the weapon stops firing". (b) `silentChar` is read from `Player.Character` instead of `FindFirstAncestorOfClass("Model")`, so characters parented inside a car model no longer lose their Humanoid/vehicle lookup. (c) The shooter's own vehicle is pierceable (memoised 0.5s), fixing silent aim dying when both players are seated. (d) `looksLikeShot` origin tolerance now also accepts the local `HumanoidRootPart` and `SeatPart`, since seated shots cast from the seat/muzzle. F8 shows `hits=`/`pierced=`. Version `v34`.
 - **2026-12-15** — Running the loadstring while an older hsaim is already active now auto-unloads the old instance (via `getgenv().hsaim_unload`) instead of returning "already loaded" and leaving stale menu/ESP on screen. Version `v33`.
 - **2026-12-15** — ESP back to no backdrop: removed card Frame/UICorner/UIStroke, vertical 4×28 health bar on the left filling bottom-up, HP number bottom of bar, name centered top. Version `v32`.

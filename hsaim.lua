@@ -791,14 +791,21 @@ end
 ---------------------------------------------------------------------------
 local espEntries = {}
 
+local function destroyEspEntry(e)
+	if e.hl then
+		e.hl:Destroy()
+	end
+	if e.bb then
+		e.bb:Destroy()
+	end
+	if e.hpBb then
+		e.hpBb:Destroy()
+	end
+end
+
 local function clearEsp()
 	for plr, e in pairs(espEntries) do
-		if e.hl then
-			e.hl:Destroy()
-		end
-		if e.bb then
-			e.bb:Destroy()
-		end
+		destroyEspEntry(e)
 		espEntries[plr] = nil
 	end
 end
@@ -815,6 +822,17 @@ local function healthColor(frac)
 	return low:Lerp(warn, frac * 2)
 end
 
+-- Health bar ramp: bright green at full, through bright yellow, to bright red.
+local function barColor(frac)
+	local green = Color3.fromRGB(30, 230, 60)
+	local yellow = Color3.fromRGB(240, 220, 50)
+	local red = Color3.fromRGB(240, 40, 40)
+	if frac >= 0.5 then
+		return yellow:Lerp(green, (frac - 0.5) * 2)
+	end
+	return red:Lerp(yellow, frac * 2)
+end
+
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_cham"
@@ -825,17 +843,16 @@ local function makeEsp(plr, char, head)
 	hl.OutlineTransparency = 0.28
 	hl.Parent = char
 
+	-- name plate: its own billboard, centered above the head
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "hsaim_tag"
-	bb.Size = UDim2.fromOffset(120, 58)
+	bb.Size = UDim2.fromOffset(120, 18)
 	bb.StudsOffset = Vector3.new(0, 2.2, 0)
 	bb.AlwaysOnTop = true
 	bb.LightInfluence = 0
 	bb.Adornee = head
 	bb.Parent = head
 
-	-- no card: name centered on top, vertical health bar on the left side,
-	-- HP number tucked under the bottom of the bar
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "name"
 	lbl.Position = UDim2.fromOffset(0, 0)
@@ -851,14 +868,41 @@ local function makeEsp(plr, char, head)
 	lbl.Text = plr.Name
 	lbl.Parent = bb
 
+	-- health widget: separate billboard pinned beside the torso/hip,
+	-- not part of the name plate, so the bar hugs the body at every range
+	local hpBb = Instance.new("BillboardGui")
+	hpBb.Name = "hsaim_hp"
+	hpBb.Size = UDim2.fromOffset(20, 136)
+	hpBb.StudsOffset = Vector3.new(-0.85, -1.1, 0)
+	hpBb.AlwaysOnTop = true
+	hpBb.LightInfluence = 0
+	hpBb.Adornee = head
+	hpBb.Parent = head
+
+	-- root frame keeps content centered so UIScale grows/shrinks the whole
+	-- widget around its anchor as the target gets closer/farther
+	local root = Instance.new("Frame")
+	root.Name = "root"
+	root.AnchorPoint = Vector2.new(0.5, 0.5)
+	root.Position = UDim2.fromScale(0.5, 0.5)
+	root.Size = UDim2.fromOffset(20, 136)
+	root.BackgroundTransparency = 1
+	root.BorderSizePixel = 0
+	root.Parent = hpBb
+
+	local uiScale = Instance.new("UIScale")
+	uiScale.Name = "scale"
+	uiScale.Scale = 1
+	uiScale.Parent = root
+
 	local track = Instance.new("Frame")
 	track.Name = "bar"
-	track.Position = UDim2.fromOffset(18, 18)
-	track.Size = UDim2.fromOffset(4, 28)
+	track.Position = UDim2.fromOffset(8, 0)
+	track.Size = UDim2.fromOffset(5, 120)
 	track.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
 	track.BackgroundTransparency = 0.35
 	track.BorderSizePixel = 0
-	track.Parent = bb
+	track.Parent = root
 
 	local trackCorner = Instance.new("UICorner")
 	trackCorner.CornerRadius = UDim.new(0, 2)
@@ -869,7 +913,7 @@ local function makeEsp(plr, char, head)
 	fill.AnchorPoint = Vector2.new(0, 1)
 	fill.Position = UDim2.fromScale(0, 1)
 	fill.Size = UDim2.fromScale(1, 1)
-	fill.BackgroundColor3 = Color3.fromRGB(96, 208, 164)
+	fill.BackgroundColor3 = Color3.fromRGB(30, 230, 60)
 	fill.BorderSizePixel = 0
 	fill.Parent = track
 
@@ -877,10 +921,18 @@ local function makeEsp(plr, char, head)
 	fillCorner.CornerRadius = UDim.new(0, 2)
 	fillCorner.Parent = fill
 
+	-- reference look: solid green bar with a thin black outline
+	local barStroke = Instance.new("UIStroke")
+	barStroke.Name = "outline"
+	barStroke.Thickness = 1
+	barStroke.Color = Color3.fromRGB(0, 0, 0)
+	barStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	barStroke.Parent = track
+
 	local hpLbl = Instance.new("TextLabel")
 	hpLbl.Name = "hp"
-	hpLbl.Position = UDim2.fromOffset(0, 46)
-	hpLbl.Size = UDim2.fromOffset(38, 12)
+	hpLbl.Position = UDim2.fromOffset(0, 122)
+	hpLbl.Size = UDim2.fromOffset(20, 12)
 	hpLbl.BackgroundTransparency = 1
 	hpLbl.Font = Enum.Font.GothamMedium
 	hpLbl.TextSize = 11
@@ -889,10 +941,17 @@ local function makeEsp(plr, char, head)
 	hpLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	hpLbl.TextXAlignment = Enum.TextXAlignment.Center
 	hpLbl.Text = ""
-	hpLbl.Parent = bb
+	hpLbl.Parent = root
 
-	return { char = char, hl = hl, bb = bb, lbl = lbl, hpLbl = hpLbl, barFill = fill }
+	return { char = char, hl = hl, bb = bb, hpBb = hpBb, hpScale = uiScale, lbl = lbl, hpLbl = hpLbl, barFill = fill }
 end
+
+-- Reference distance (studs) where the health widget renders at 1x.
+-- Reciprocal falloff matches perspective: close targets get a bigger bar,
+-- far ones shrink, clamped so it never vanishes or swamps the screen.
+local HP_SCALE_REF_DIST = 22
+local HP_SCALE_MIN = 0.45
+local HP_SCALE_MAX = 1.75
 
 local function updateEsp()
 	if not CONFIG.ESP then
@@ -915,23 +974,13 @@ local function updateEsp()
 
 		if skip then
 			if e then
-				if e.hl then
-					e.hl:Destroy()
-				end
-				if e.bb then
-					e.bb:Destroy()
-				end
+				destroyEspEntry(e)
 				espEntries[plr] = nil
 			end
 		else
 			if not e or e.char ~= char then
 				if e then
-					if e.hl then
-						e.hl:Destroy()
-					end
-					if e.bb then
-						e.bb:Destroy()
-					end
+					destroyEspEntry(e)
 				end
 				e = makeEsp(plr, char, head)
 				espEntries[plr] = e
@@ -945,7 +994,18 @@ local function updateEsp()
 			e.lbl.Text = plr.Name
 			e.hpLbl.Text = tostring(math.ceil(hp))
 			e.barFill.Size = UDim2.fromScale(1, frac)
-			e.barFill.BackgroundColor3 = col
+			e.barFill.BackgroundColor3 = barColor(frac)
+
+			local cam = workspace.CurrentCamera
+			if cam then
+				local ok, dist = pcall(function()
+					return (head.Position - cam.CFrame.Position).Magnitude
+				end)
+				if ok and dist then
+					local k = HP_SCALE_REF_DIST / math.max(dist, 1)
+					e.hpScale.Scale = math.clamp(k, HP_SCALE_MIN, HP_SCALE_MAX)
+				end
+			end
 			e.hl.FillColor = col
 			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
 		end
@@ -953,12 +1013,7 @@ local function updateEsp()
 
 	for plr, e in pairs(espEntries) do
 		if not plr.Parent then
-			if e.hl then
-				e.hl:Destroy()
-			end
-			if e.bb then
-				e.bb:Destroy()
-			end
+			destroyEspEntry(e)
 			espEntries[plr] = nil
 		end
 	end
@@ -2768,4 +2823,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v34 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v40 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with detached side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
