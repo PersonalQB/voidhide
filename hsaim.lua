@@ -40,6 +40,7 @@ local CONFIG = {
 	SilentAim = true, -- spoof the aim direction, server sees the target
 	SilentRayGate = true, -- only redirect rays that look like shots (not movement/ground checks)
 	SilentRayMaxOrigin = 12, -- studs: shot rays start at the camera, not across the map
+	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
@@ -65,6 +66,8 @@ local CONFIG_RANGES = {
 	Prediction = { 0, 0.4 },
 	IgnoreNear = { 0, 15 },
 	HeadChance = { 0, 100 },
+	SilentPierceDepth = { 1, 6 },
+	SilentRayMaxOrigin = { 4, 40 },
 }
 
 -- tostring() is the only reliable read here: v.EnumType.Name throws
@@ -703,7 +706,8 @@ local silentChar = nil
 local silentHum = nil
 local silentVehicle = nil
 local silentShots = 0
-local silentVehicleExcluded = 0
+local silentHits = 0
+local silentPierced = 0
 local internalRay = false
 local setMouseHook = function() end -- installed later, no-op until then
 
@@ -745,7 +749,7 @@ local function getTarget(cam, ref)
 		local part, pos, dist = safeResolveWide(locked)
 		if part then
 			if CONFIG.TargetMode == "Screen" then
-				return part, pos
+				return part, pos, locked
 			end
 			stickyPart, stickyPos, stickyScore = part, pos, scoreFor(locked, pos, dist, camPos)
 		else
@@ -779,7 +783,7 @@ local function getTarget(cam, ref)
 		end
 	end
 	locked = bestPlr
-	return bestPart, bestPos
+	return bestPart, bestPos, bestPlr
 end
 
 ---------------------------------------------------------------------------
@@ -1161,9 +1165,9 @@ local function render(dt)
 
 	local centerMode = isCenterMode()
 	local ref = referencePoint(cam, centerMode)
-	local targetPart, targetPos
+	local targetPart, targetPos, targetPlr
 	if aiming then
-		targetPart, targetPos = getTarget(cam, ref)
+		targetPart, targetPos, targetPlr = getTarget(cam, ref)
 	end
 
 	if ring then
@@ -1209,9 +1213,17 @@ local function render(dt)
 	silentChar = nil
 	silentHum = nil
 	silentVehicle = nil
-	if silentPart and targetPart then
-		local char = targetPart:FindFirstAncestorOfClass("Model")
-		if char and char ~= Workspace then
+	if silentPart then
+		-- ask the Player for its Character instead of walking ancestors: car
+		-- systems parent the seated character under the car model, so the
+		-- nearest Model ancestor is the vehicle, not the player (that bug left
+		-- silentChar pointing at the car, no Humanoid, no vehicle exclusion and
+		-- the shot died on the door).
+		local char = targetPlr and targetPlr.Character
+		if not (char and char.Parent) then
+			char = silentPart:FindFirstAncestorOfClass("Model")
+		end
+		if char and char ~= Workspace and char:FindFirstChildOfClass("Humanoid") then
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			silentChar = char
 			silentHum = hum
@@ -1942,7 +1954,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " vehicleExcluded=", tostring(silentVehicleExcluded))
+	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -2207,6 +2219,32 @@ do
 		-- Hoodside raycasts ~25k times per session for stairs/movement, all
 		-- pointing near-straight down from the feet. Redirecting those makes
 		-- the player climb invisible walls, so only shot-shaped rays are hit.
+		local function nearShotOrigin(origin, cam)
+			if not cam then
+				return true
+			end
+			local tol = CONFIG.SilentRayMaxOrigin
+			if (origin - cam.CFrame.Position).Magnitude <= tol then
+				return true
+			end
+			-- seated shots are cast from the seat or a muzzle part on the car,
+			-- which can sit well outside the camera tolerance
+			local ch = LocalPlayer.Character
+			if not ch then
+				return false
+			end
+			local root = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+			if root and (origin - root.Position).Magnitude <= tol then
+				return true
+			end
+			local hum = ch:FindFirstChildOfClass("Humanoid")
+			local seat = hum and hum.SeatPart
+			if seat and (origin - seat.Position).Magnitude <= tol then
+				return true
+			end
+			return false
+		end
+
 		local function looksLikeShot(origin, dir)
 			if not CONFIG.SilentRayGate then
 				return true
@@ -2218,11 +2256,7 @@ do
 			if math.abs(u.Y) > 0.9 then
 				return false -- ground / step / slope probe
 			end
-			local cam = Workspace.CurrentCamera
-			if cam and (origin - cam.CFrame.Position).Magnitude > CONFIG.SilentRayMaxOrigin then
-				return false
-			end
-			return true
+			return nearShotOrigin(origin, Workspace.CurrentCamera)
 		end
 
 		-- screen rays are used by UI occlusion checks at the viewport corners;
@@ -2236,6 +2270,126 @@ do
 			local dx = x - vp.X / 2
 			local dy = y - vp.Y / 2
 			return dx * dx + dy * dy <= 160 * 160
+		end
+
+		-- Clone of the game's params with extra instances excluded. Returns nil
+		-- when the params are an include list (nothing to append to) or cannot
+		-- be cloned, so callers can fall back instead of guessing.
+		local function paramsWith(params, extra)
+			if not params or #extra == 0 then
+				return params
+			end
+			local okClone, copy = pcall(function()
+				return params:Clone()
+			end)
+			if not okClone or not copy then
+				return nil
+			end
+			local okType, ft = pcall(function()
+				return copy.FilterType
+			end)
+			if okType and ft == Enum.RaycastFilterType.Include then
+				return nil
+			end
+			local okList, existing = pcall(function()
+				return copy.FilterDescendantsInstances
+			end)
+			if not okList or type(existing) ~= "table" then
+				return nil
+			end
+			local list = {}
+			for _, inst in ipairs(existing) do
+				if typeof(inst) == "Instance" then
+					list[#list + 1] = inst
+				end
+			end
+			for _, inst in ipairs(extra) do
+				list[#list + 1] = inst
+			end
+			if not pcall(function()
+				copy.FilterDescendantsInstances = list
+			end) then
+				return nil
+			end
+			return copy
+		end
+
+		-- Vehicle lookup for car systems that do not seat the Humanoid at all.
+		-- Scanned once per target and remembered, a GetDescendants sweep on
+		-- every shot stutters mobile.
+		local learnedVehicle = setmetatable({}, { __mode = "k" })
+
+		-- the car the shooter is sitting in is usually not excluded from the
+		-- game's params (it excludes the character, not the interior), so a
+		-- shot fired from inside a car died on its own roof. Memoised: the
+		-- SeatPart walk is not cheap enough for every cast.
+		local ownVehicleCache, ownVehicleAt = nil, 0
+		local function ownVehicle()
+			local now = os.clock()
+			if now - ownVehicleAt < 0.5 then
+				return ownVehicleCache
+			end
+			ownVehicleAt = now
+			local ch = LocalPlayer.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			ownVehicleCache = ch and vehicleOf(ch, hum) or nil
+			return ownVehicleCache
+		end
+
+		-- A seated target sits behind the car shell, so the redirected ray lands
+		-- on the door instead of the player. v29 solved that by excluding the
+		-- whole vehicle model, which is what broke things: the game got nil or a
+		-- distant hit where its own shot would have returned the car, its fire
+		-- loop stopped resetting, and the weapon refused to shoot again after
+		-- the first shot. Open one layer at a time instead - only the exact part
+		-- the shot is standing on - and always hand back a real result.
+		local function pierce(self, origin, dir, params, char, vehicle, hum, myVehicle)
+			local layers = {}
+			local last = nil
+			local depth = math.max(1, math.floor(CONFIG.SilentPierceDepth))
+			for _ = 1, depth do
+				local rp = paramsWith(params, layers)
+				if rp == nil and #layers > 0 then
+					return last -- cannot copy the params: keep what we got
+				end
+				local ok, res = pcall(oldNamecall, self, origin, dir, rp)
+				if not ok then
+					return last
+				end
+				if not res then
+					return last -- never hand a nil where the game had a body
+				end
+				last = res
+				local inst = res.Instance
+				if not inst then
+					return res
+				end
+				if char and inst:IsDescendantOf(char) then
+					return res -- that is the target, shot lands
+				end
+				local blocker = nil
+				if vehicle and inst:IsDescendantOf(vehicle) then
+					blocker = inst
+				elseif myVehicle and inst:IsDescendantOf(myVehicle) then
+					blocker = inst -- own car shell must not eat the shot
+				elseif char and hum and not vehicle and res.Position and silentPos
+					and (res.Position - silentPos).Magnitude <= 24 then
+					-- only worth a descendant sweep when the hit is right next to
+					-- the target (a car shell), not on some distant wall
+					local okV, v = pcall(vehicleFromHit, inst, char, hum)
+					if okV and v then
+						learnedVehicle[char] = v
+						vehicle = v
+						blocker = inst
+					end
+				end
+				if not blocker then
+					return res -- real obstruction, not part of the target's car
+				end
+				layers[#layers + 1] = blocker
+				silentPierced = silentPierced + 1
+			end
+			return last
 		end
 
 		local namecallHook = function(self, ...)
@@ -2266,26 +2420,17 @@ do
 						local nd = silentPos - origin
 						if nd.Magnitude > 0.01 then
 							silentShots = silentShots + 1
-							local rp = excludeVehicle(params, silentVehicle, silentChar)
-							local res = oldNamecall(self, origin, nd, rp)
-							if rp ~= params then
-								silentVehicleExcluded = silentVehicleExcluded + 1
+							local vehicle = silentVehicle or (silentChar and learnedVehicle[silentChar]) or nil
+							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, ownVehicle())
+							if res == nil then
+								-- the redirected shot found nothing the game can use
+								-- (sky, no shell to pierce): hand its own shot back
+								-- untouched so the fire loop never wedges on a nil
+								return oldNamecall(self, origin, dir, params)
 							end
-							-- vehicle not known from SeatPart: inspect the first hit
-							if res and res.Instance and silentChar and silentHum
-								and not res.Instance:IsDescendantOf(silentChar)
-								and not (silentVehicle and res.Instance:IsDescendantOf(silentVehicle)) then
-								local v = vehicleFromHit(res.Instance, silentChar, silentHum)
-								if v then
-									local rp2 = excludeVehicle(params, v, silentChar)
-									if rp2 ~= params then
-										local res2 = oldNamecall(self, origin, nd, rp2)
-										if res2 then
-											res = res2
-											silentVehicleExcluded = silentVehicleExcluded + 1
-										end
-									end
-								end
+							local inst = res.Instance
+							if inst and silentChar and inst:IsDescendantOf(silentChar) then
+								silentHits = silentHits + 1
 							end
 							return res
 						end
@@ -2623,4 +2768,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v33 loaded - aim, aim part with head chance, mouse aim, silent aim gated to shot rays + vehicle pass-through, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v34 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
