@@ -838,7 +838,7 @@ end
 local HP_W = 40
 local HP_BAR_H = 120
 local HP_LABEL_H = 12
-local HP_BAR_ANGLE = 18
+local HP_BAR_ANGLE = 0
 local HP_SIDE_GAP = 1.75
 
 local function makeEsp(plr, char, head)
@@ -2857,4 +2857,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v41 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with diagonal body-height side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v42 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with vertical body-height side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
