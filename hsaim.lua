@@ -939,7 +939,7 @@ local function makeEsp(plr, char, head)
 	hpLbl.Text = ""
 	hpLbl.Parent = root
 
-	return { char = char, hl = hl, bb = bb, hpBb = hpBb, root = root, track = track, lbl = lbl, hpLbl = hpLbl, barFill = fill }
+	return { char = char, head = head, hl = hl, bb = bb, hpBb = hpBb, root = root, track = track, lbl = lbl, hpLbl = hpLbl, barFill = fill, worldH = 5.5 }
 end
 
 local function updateEsp()
@@ -985,62 +985,18 @@ local function updateEsp()
 			e.barFill.Size = UDim2.fromScale(1, frac)
 			e.barFill.BackgroundColor3 = barColor(frac)
 
-			local cam = workspace.CurrentCamera
-			if cam then
-				local rootPart = char:FindFirstChild("HumanoidRootPart") or head
-				local bodyCenter = rootPart.Position
-				local worldH = 5.5
-				local okBox, bboxCF, bboxSize = pcall(function()
-					return char:GetBoundingBox()
-				end)
-				if okBox and bboxCF and bboxSize then
-					bodyCenter = bboxCF.Position
-					worldH = bboxSize.Y
-				end
-				local camPos = cam.CFrame.Position
-				local dist = math.max((bodyCenter - camPos).Magnitude, 1)
-				local focal = (math.max(cam.ViewportSize.Y, 1) * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5)
-				local bodyPx = worldH * focal / dist
-				local okProj, topPt, botPt = pcall(function()
-					return cam:WorldToViewportPoint(bodyCenter + Vector3.new(0, worldH * 0.5, 0)),
-						cam:WorldToViewportPoint(bodyCenter - Vector3.new(0, worldH * 0.5, 0))
-				end)
-				if okProj and topPt and botPt and topPt.Z > 0 and botPt.Z > 0 then
-					local projected = math.abs(botPt.Y - topPt.Y)
-					if projected > 4 then
-						bodyPx = projected
-					end
-				end
-				-- far targets get a thin, short bar instead of one that dwarfs
-				-- the character; width tapers with projected height too
-				bodyPx = math.clamp(bodyPx, HP_BAR_MIN_PX, 600)
-				local barW = math.clamp(bodyPx * HP_BAR_W_RATIO, 2, 5)
-				local totalH = bodyPx + HP_LABEL_H + 2
-				e.hpBb.Size = UDim2.fromOffset(HP_W, totalH)
-				e.root.Size = UDim2.fromOffset(HP_W, totalH)
-				e.track.Size = UDim2.fromOffset(barW, bodyPx)
-				e.barFill.Size = UDim2.fromScale(1, frac)
-				local textSize = math.clamp(math.floor(bodyPx * 0.045), 7, 11)
-				if e.hpLbl.TextSize ~= textSize then
-					e.hpLbl.TextSize = textSize
-				end
-				-- label hugs the bottom of the rotated bar, unrotated
-				local barBottom = bodyPx * math.cos(math.rad(HP_BAR_ANGLE))
-				e.hpLbl.Position = UDim2.fromOffset(0, barBottom + 2)
-
-				-- left of the body on screen (camera-relative so it stays on the
-				-- left side from every viewing angle), centered on the body height
-				local right = cam.CFrame.RightVector
-				local flat = Vector3.new(right.X, 0, right.Z)
-				if flat.Magnitude > 0.001 then
-					flat = flat.Unit
-				else
-					flat = Vector3.new(1, 0, 0)
-				end
-				local shiftPx = (HP_LABEL_H + 2) * 0.5
-				local shiftWorld = focal > 0 and (shiftPx * dist / focal) or 0
-				local desired = bodyCenter - flat * HP_SIDE_GAP + Vector3.new(0, shiftWorld, 0)
-				e.hpBb.StudsOffsetWorldSpace = desired - head.Position
+			-- bounding box changes slowly; refresh at ESP rate, the per-frame
+			-- widget placement runs in updateHpWidget so it tracks smoothly
+			local rootPart = char:FindFirstChild("HumanoidRootPart") or head
+			e.rootPart = rootPart
+			e.worldH = 5.5
+			e.centerOffset = Vector3.new(0, 0, 0)
+			local okBox, bboxCF, bboxSize = pcall(function()
+				return char:GetBoundingBox()
+			end)
+			if okBox and bboxCF and bboxSize then
+				e.centerOffset = bboxCF.Position - rootPart.Position
+				e.worldH = bboxSize.Y
 			end
 			e.hl.FillColor = col
 			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
@@ -1053,6 +1009,59 @@ local function updateEsp()
 			espEntries[plr] = nil
 		end
 	end
+end
+
+-- Per-frame health widget placement. Runs in render (not the 0.15s ESP tick)
+-- so the bar sticks to the moving body smoothly like the engine-attached name.
+local function updateHpWidget(e, cam)
+	local head = e.head
+	if not head or not head.Parent then
+		return
+	end
+	local rootPart = e.rootPart
+	local bodyCenter = (rootPart and rootPart.Parent and rootPart.Position or head.Position) + (e.centerOffset or Vector3.new(0, 0, 0))
+	local worldH = e.worldH or 5.5
+	local camPos = cam.CFrame.Position
+	local dist = math.max((bodyCenter - camPos).Magnitude, 1)
+	local focal = (math.max(cam.ViewportSize.Y, 1) * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5)
+	local bodyPx = worldH * focal / dist
+	local okProj, topPt, botPt = pcall(function()
+		return cam:WorldToViewportPoint(bodyCenter + Vector3.new(0, worldH * 0.5, 0)),
+			cam:WorldToViewportPoint(bodyCenter - Vector3.new(0, worldH * 0.5, 0))
+	end)
+	if okProj and topPt and botPt and topPt.Z > 0 and botPt.Z > 0 then
+		local projected = math.abs(botPt.Y - topPt.Y)
+		if projected > 4 then
+			bodyPx = projected
+		end
+	end
+	-- far targets get a thin, short bar instead of one that dwarfs the player
+	bodyPx = math.clamp(bodyPx, HP_BAR_MIN_PX, 600)
+	local barW = math.clamp(bodyPx * HP_BAR_W_RATIO, 2, 5)
+	local totalH = bodyPx + HP_LABEL_H + 2
+	e.hpBb.Size = UDim2.fromOffset(HP_W, totalH)
+	e.root.Size = UDim2.fromOffset(HP_W, totalH)
+	e.track.Size = UDim2.fromOffset(barW, bodyPx)
+	local textSize = math.clamp(math.floor(bodyPx * 0.045), 7, 11)
+	if e.hpLbl.TextSize ~= textSize then
+		e.hpLbl.TextSize = textSize
+	end
+	local barBottom = bodyPx * math.cos(math.rad(HP_BAR_ANGLE))
+	e.hpLbl.Position = UDim2.fromOffset(0, barBottom + 2)
+
+	-- left of the body on screen (camera-relative so it stays on the left
+	-- from every viewing angle), centered on the body height
+	local right = cam.CFrame.RightVector
+	local flat = Vector3.new(right.X, 0, right.Z)
+	if flat.Magnitude > 0.001 then
+		flat = flat.Unit
+	else
+		flat = Vector3.new(1, 0, 0)
+	end
+	local shiftPx = (HP_LABEL_H + 2) * 0.5
+	local shiftWorld = focal > 0 and (shiftPx * dist / focal) or 0
+	local desired = bodyCenter - flat * HP_SIDE_GAP + Vector3.new(0, shiftWorld, 0)
+	e.hpBb.StudsOffsetWorldSpace = desired - head.Position
 end
 
 ---------------------------------------------------------------------------
@@ -1344,6 +1353,11 @@ local function render(dt)
 		hudGui.TextColor3 = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(200, 200, 200)
 	end
 
+	if CONFIG.ESP and next(espEntries) then
+		for _, e in pairs(espEntries) do
+			pcall(updateHpWidget, e, cam)
+		end
+	end
 	espClock = espClock + dt
 	if espClock >= 0.15 then
 		espClock = 0
@@ -2859,4 +2873,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v43 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v44 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with per-frame square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
