@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v50` internalRay scope + config load fix)
+Last reviewed: 2026-12-17 (`v51` camera ownership gate + debug overlay hardening)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v50`** (header `[hsaim] v50 loaded` print).
-- **GitHub `main` raw serves: `v50`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Local `hsaim.lua` version: `v51`** (header `[hsaim] v51 loaded` print).
+- **GitHub `main` raw serves: `v51`** — pushed and checked 2026-12-17 with a cache-buster.
 - **Loadstring is up to date with local code.**
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=50"))()`
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=51"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -125,7 +125,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **`smoothPos` filter (`AIM_POS_STABILIZE = 28`)** still lags fast strafers slightly; `Prediction` is the only lead lever.
 - **`Visual Aim` camera fallback** still centers target on viewport center, not cursor. Only matters if `Mouse Aim` off or ignored.
 - **Mouse aim can still oscillate** on very high in-game sensitivity; gain floor is 0.06 and auto-corrects, but no manual strength slider.
-- **Relative mouse moves behave differently when the game hides/locks cursor** vs. when it is free; `steerMouse` does not check `MouseBehavior` before injecting.
+- **Relative mouse moves behave differently when the game hides/locks cursor** vs. when it is free; v51 gates camera driving on `MouseBehavior ~= Default` or a hidden cursor, so a free cursor disables visual/mouse aim (silent aim still resolves).
 - **No per-weapon config profiles.**
 
 ### Silent aim
@@ -184,6 +184,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Camera stuck fix + debug overlay hardening. (a) Camera driving (steerMouse + aimCamera) is now gated on the game actually owning the camera (`MouseBehavior ~= Default` or cursor hidden): with the weapon down and a free cursor, mouse injection dragged the cursor and `Camera.CFrame` writes froze the real camera forever; silent aim target resolution still runs. (b) `cameraOwned` flag: set only when `aimCamera` writes this frame (cleared at the top of render), and `PreRender` only rewrites `Camera.CFrame` when `cameraOwned`, so idle/mouse-driven/errored frames can never pin a stale `aimCFrame`. (c) Debug overlay errors can no longer leak: `recordShot` call sites in the `__namecall` hook and `updateShotDebug` in `render` are wrapped in `pcall`, so a debug-shot failure cannot abort the game's Raycast or the render loop mid-frame. Version `v51`.
 - **2026-12-17** — Pre-push review fixes. (a) `internalRay` was declared at line 886 but used by `resolve` at line 843, so the wall-check ray wrote a global while the `__namecall` hook read the later local (always false): the wall-check `Workspace:Raycast` was being treated as a game shot and redirected to `silentPos`, which both defeated Wall Check and inflated `silentShots`. Moved the `local internalRay = false` declaration up before `resolve`. (b) `loadConfig()` was only called when `fsOK` was true, so on executors without file functions the in-session `MEM` cache was never applied on reload; now `loadConfig()` runs unconditionally in both branches. Version `v50`.
 - **2026-12-16** — ESP name bridge for the separate local-only name spoofer `hsname.lua`: new `displayNameFor(plr)` reads `getgenv().hsname_display` (pcall, falls back to `plr.Name`) and is used in `makeEsp` + `updateEsp` so ESP tags show the spoofed name instead of fighting the label sweep. No behavior change when hsname is not loaded. Version `v49`.
 - **2026-12-16** — Shot debug kill freeze: in `updateShotDebug`, when a tracked Humanoid's HP reaches 0 (`hp <= 0` while `hp0 > 0`), the entry is marked `done` and its label frozen at `dmg <hp0> hp <hp0>>0`, so a respawn inside the 1.5s window cannot overwrite the kill with the new character's full HP. Normal live deltas unchanged. Version `v48`.

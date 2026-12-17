@@ -869,6 +869,7 @@ local locked = nil
 -- own camera rotation while aiming: games rewrite Camera.CFrame every frame,
 -- so lerping from the live camera gets erased and reads as weak + jittery
 local aimCFrame = nil
+local cameraOwned = false -- true only when aimCamera wrote the camera this frame
 local smoothPos = nil
 local lastTargetPart = nil
 local AIM_POS_STABILIZE = 28 -- per second filter on the target point
@@ -1509,6 +1510,9 @@ local function render(dt)
 	if not cam then
 		return
 	end
+	-- clear ownership first: if anything below errors, PreRender must not keep
+	-- stamping a stale aimCFrame over the game's camera
+	cameraOwned = false
 
 	filterList = {}
 	local myChar = LocalPlayer.Character
@@ -1547,17 +1551,27 @@ local function render(dt)
 		lastTargetPart = nil
 	end
 
+	-- The game only owns the camera while the weapon is actually up (cursor
+	-- locked or hidden). With a free cursor (weapon down / no aim state) mouse
+	-- injection just drags the desktop cursor and writing Camera.CFrame freezes
+	-- the real camera forever, so camera driving is gated on the game's state.
+	-- Silent aim still resolves targets; only the visual write/injection stops.
+	local gameOwnsCamera = UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
+		or not UserInputService.MouseIconEnabled
+
 	local mouseDriven = false
-	if targetPos and CONFIG.MouseAim then
+	if targetPos and CONFIG.MouseAim and gameOwnsCamera then
 		mouseDriven = steerMouse(smoothPos)
 	end
 
-	if targetPos and not mouseDriven and CONFIG.VisualAim then
+	if targetPos and not mouseDriven and CONFIG.VisualAim and gameOwnsCamera then
 		local vp = cam.ViewportSize
 		aimCamera(cam, smoothPos, Vector2.new(vp.X * 0.5, vp.Y * 0.5), dt)
+		cameraOwned = true
 	else
 		-- no aim write: keep our state glued to the live camera so re-lock starts clean
 		aimCFrame = cam.CFrame
+		cameraOwned = false
 	end
 
 	-- silent aim uses the live target position, not the smoothed camera point:
@@ -1621,7 +1635,8 @@ local function render(dt)
 		end
 	end
 	setMouseHook(CONFIG.SilentAim)
-	updateShotDebug(cam)
+	-- an overlay error must never abort render mid-frame and leave the camera pinned
+	pcall(updateShotDebug, cam)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
@@ -2802,7 +2817,7 @@ do
 						end
 						local res = oldNamecall(self, origin, dir, params)
 						if res then
-							recordShot(origin, res.Position, res.Instance)
+							pcall(recordShot, origin, res.Position, res.Instance)
 						end
 						return res
 					end
@@ -2840,7 +2855,7 @@ do
 								-- untouched so the fire loop never wedges on a nil
 								local own = oldNamecall(self, origin, dir, params)
 								if CONFIG.DebugShots and own then
-									recordShot(origin, own.Position, own.Instance)
+									pcall(recordShot, origin, own.Position, own.Instance)
 								end
 								return own
 							end
@@ -2849,7 +2864,7 @@ do
 								silentHits = silentHits + 1
 							end
 							if CONFIG.DebugShots then
-								recordShot(origin, res.Position, inst)
+								pcall(recordShot, origin, res.Position, inst)
 							end
 							return res
 						end
@@ -3178,7 +3193,9 @@ end
 -- camera pokes Camera.CFrame after our render step
 pcall(function()
 	preRenderConn = RunService.PreRender:Connect(function()
-		if not aiming or not aimCFrame then
+		-- only rewrite when aimCamera actually owns the camera this frame; never
+		-- pin Camera.CFrame while idle, mouse-driven, or with the cursor free
+		if not aiming or not cameraOwned or not aimCFrame then
 			return
 		end
 		local cam = Workspace.CurrentCamera
@@ -3188,4 +3205,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v50 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v51 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
