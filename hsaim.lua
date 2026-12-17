@@ -2669,6 +2669,26 @@ do
 			return nearShotOrigin(origin, Workspace.CurrentCamera)
 		end
 
+		-- The game's camera collision module (PlayerModule.CameraModule /
+		-- ZoomController.Popper) raycasts every frame while aiming. Redirecting
+		-- or spoofing those calls feeds the camera bogus hits and freezes its
+		-- position in third person, so any call originating from the camera
+		-- scripts is handed straight to the original namecall untouched.
+		local function fromCameraModule()
+			if type(debug) ~= "table" or type(debug.info) ~= "function" then
+				return false
+			end
+			for level = 2, 7 do
+				local ok, src = pcall(debug.info, level, "s")
+				if ok and type(src) == "string" then
+					if src:find("CameraModule", 1, true) or src:find("ZoomController", 1, true) then
+						return true
+					end
+				end
+			end
+			return false
+		end
+
 		-- screen rays are used by UI occlusion checks at the viewport corners;
 		-- only a point near the middle can plausibly be a shot
 		local function isAimPoint(x, y)
@@ -2807,15 +2827,17 @@ do
 				return oldNamecall(self, ...)
 			end
 			local method = getnamecallmethod()
+			local cameraCall = fromCameraModule()
 			if silentPos == nil then
 				-- no silent target (or fully enclosed car): still trace real shots when debugging
-				if CONFIG.DebugShots and method == "Raycast" and self == Workspace and not internalRay then
-					local origin, dir, params = ...
+				if CONFIG.DebugShots and not cameraCall and method == "Raycast" and self == Workspace and not internalRay then
+					local origin, dir = ...
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
 						if silentCarSkip then
 							silentSkipped = silentSkipped + 1
 						end
-						local res = oldNamecall(self, origin, dir, params)
+						-- forward the exact varargs: rebuilding them can break some bindings
+						local res = oldNamecall(self, ...)
 						if res then
 							pcall(recordShot, origin, res.Position, res.Instance)
 						end
@@ -2827,7 +2849,7 @@ do
 
 			if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
 				local cam = Workspace.CurrentCamera
-				if cam and self == cam then
+				if cam and self == cam and not cameraCall then
 					local x, y = ...
 					if type(x) == "number" and type(y) == "number" and isAimPoint(x, y) then
 						local o, d = rayTo()
@@ -2841,7 +2863,7 @@ do
 					return silentScreen
 				end
 			elseif method == "Raycast" then
-				if self == Workspace and not internalRay then
+				if self == Workspace and not internalRay and not cameraCall then
 					local origin, dir, params = ...
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
 						local nd = silentPos - origin
@@ -2853,7 +2875,7 @@ do
 								-- the redirected shot found nothing the game can use
 								-- (sky, no shell to pierce): hand its own shot back
 								-- untouched so the fire loop never wedges on a nil
-								local own = oldNamecall(self, origin, dir, params)
+								local own = oldNamecall(self, ...)
 								if CONFIG.DebugShots and own then
 									pcall(recordShot, origin, own.Position, own.Instance)
 								end
@@ -2873,7 +2895,7 @@ do
 			elseif method == "FindPartOnRay"
 				or method == "FindPartOnRayWithIgnoreList"
 				or method == "FindPartOnRayWithWhitelist" then
-				if not internalRay then
+				if not internalRay and not cameraCall then
 					local ray = ...
 					if typeof(ray) == "Ray" and looksLikeShot(ray.Origin, ray.Direction) then
 						local nd = silentPos - ray.Origin
@@ -3205,4 +3227,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v51 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v52 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
