@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v52` skip camera-module namecalls)
+Last reviewed: 2026-12-17 (`v53` debug shots require fire remote)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v52`** (header `[hsaim] v52 loaded` print).
-- **GitHub `main` raw serves: `v52`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Local `hsaim.lua` version: `v53`** (header `[hsaim] v53 loaded` print).
+- **GitHub `main` raw serves: `v53`** — pushed and checked 2026-12-17 with a cache-buster.
 - **Loadstring is up to date with local code.**
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=52"))()`
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=53"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -184,6 +184,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Debug shots no longer record ambient raycasts. Every shot-like `Workspace:Raycast` used to draw a line immediately, so the game's own continuous target/aim rays spammed lines that never expired (looked stuck and showed damage on a player who was never shot). Now a shot-like ray is buffered in `pendingShot` and only committed by `recordShot` when the game's fire remote (`FireServer`/`InvokeServer` on `Event`/`WeaponEvent` or a child of `Remotes`, probed as `Remotes.Event`) fires within `SHOT_REMOTE_WINDOW = 0.15s`. Toggling Debug Shots off clears the buffer. Version `v53`.
 - **2026-12-17** — Skip camera-module namecalls. The game's `PlayerModule.CameraModule.ZoomController.Popper` calls `Camera:ViewportPointToRay` / `Workspace:Raycast` every frame for zoom collision; the hook was spoofing/redirecting those, so the camera got bogus hits and froze in third person (console spammed `argument #1 expects a string, but Vector3 was passed` / `Unable to cast Vector3 to bool` from `queryPoint` line 275). Added `fromCameraModule()` (pcall'd `debug.info(level,"s")` walk for `CameraModule` / `ZoomController`); any such call goes straight to `oldNamecall(self, ...)` untouched by ScreenPointToRay/ViewportPointToRay/GetMouseLocation/FindPartOnRay*/Raycast spoofing and by debug-shot tracing. Also debug-shot Raycast forwarding now uses exact `oldNamecall(self, ...)` varargs instead of rebuilding `origin, dir, params`. Version `v52`.
 - **2026-12-17** — Camera stuck fix + debug overlay hardening. (a) Camera driving (steerMouse + aimCamera) is now gated on the game actually owning the camera (`MouseBehavior ~= Default` or cursor hidden): with the weapon down and a free cursor, mouse injection dragged the cursor and `Camera.CFrame` writes froze the real camera forever; silent aim target resolution still runs. (b) `cameraOwned` flag: set only when `aimCamera` writes this frame (cleared at the top of render), and `PreRender` only rewrites `Camera.CFrame` when `cameraOwned`, so idle/mouse-driven/errored frames can never pin a stale `aimCFrame`. (c) Debug overlay errors can no longer leak: `recordShot` call sites in the `__namecall` hook and `updateShotDebug` in `render` are wrapped in `pcall`, so a debug-shot failure cannot abort the game's Raycast or the render loop mid-frame. Version `v51`.
 - **2026-12-17** — Pre-push review fixes. (a) `internalRay` was declared at line 886 but used by `resolve` at line 843, so the wall-check ray wrote a global while the `__namecall` hook read the later local (always false): the wall-check `Workspace:Raycast` was being treated as a game shot and redirected to `silentPos`, which both defeated Wall Check and inflated `silentShots`. Moved the `local internalRay = false` declaration up before `resolve`. (b) `loadConfig()` was only called when `fsOK` was true, so on executors without file functions the in-session `MEM` cache was never applied on reload; now `loadConfig()` runs unconditionally in both branches. Version `v50`.

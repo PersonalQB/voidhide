@@ -354,7 +354,11 @@ end
 -- a Humanoid, tracks HP so the damage the game actually applied is shown.
 local SHOT_DEBUG_LIFE = 1.5 -- seconds a line stays on screen
 local SHOT_DEBUG_MAX = 8
+local SHOT_REMOTE_WINDOW = 0.15 -- a shot ray must be followed by the fire remote within this
 local shotDebug = {}
+-- last shot-like Raycast, committed to a debug line only when the game actually
+-- fires its shot remote afterwards (ambient aim/camera/wall rays never do)
+local pendingShot = nil
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -2223,6 +2227,7 @@ local function buildMenu()
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
 		if not on then
 			clearShotDebug()
+			pendingShot = nil
 		end
 	end)
 	addBind("Aim Key", "AimButton")
@@ -2822,12 +2827,35 @@ do
 			return last
 		end
 
+		local function isShotRemote(obj)
+			if not obj then
+				return false
+			end
+			local ok, yes = pcall(function()
+				local n = obj.Name
+				if n == "Event" or n == "WeaponEvent" then
+					return true
+				end
+				local p = obj.Parent
+				return p ~= nil and p.Name == "Remotes"
+			end)
+			return ok and yes
+		end
+
 		local namecallHook = function(self, ...)
 			if type(getnamecallmethod) ~= "function" then
 				return oldNamecall(self, ...)
 			end
 			local method = getnamecallmethod()
 			local cameraCall = fromCameraModule()
+			-- commit the buffered shot only when the fire remote actually fires
+			if pendingShot and (method == "FireServer" or method == "InvokeServer") and isShotRemote(self) then
+				local p = pendingShot
+				pendingShot = nil
+				if os.clock() - p.at <= SHOT_REMOTE_WINDOW then
+					pcall(recordShot, p.origin, p.hitPos, p.inst)
+				end
+			end
 			if silentPos == nil then
 				-- no silent target (or fully enclosed car): still trace real shots when debugging
 				if CONFIG.DebugShots and not cameraCall and method == "Raycast" and self == Workspace and not internalRay then
@@ -2839,7 +2867,7 @@ do
 						-- forward the exact varargs: rebuilding them can break some bindings
 						local res = oldNamecall(self, ...)
 						if res then
-							pcall(recordShot, origin, res.Position, res.Instance)
+							pendingShot = { origin = origin, hitPos = res.Position, inst = res.Instance, at = os.clock() }
 						end
 						return res
 					end
@@ -2877,7 +2905,7 @@ do
 								-- untouched so the fire loop never wedges on a nil
 								local own = oldNamecall(self, ...)
 								if CONFIG.DebugShots and own then
-									pcall(recordShot, origin, own.Position, own.Instance)
+									pendingShot = { origin = origin, hitPos = own.Position, inst = own.Instance, at = os.clock() }
 								end
 								return own
 							end
@@ -2886,7 +2914,7 @@ do
 								silentHits = silentHits + 1
 							end
 							if CONFIG.DebugShots then
-								pcall(recordShot, origin, res.Position, inst)
+								pendingShot = { origin = origin, hitPos = res.Position, inst = inst, at = os.clock() }
 							end
 							return res
 						end
@@ -3227,4 +3255,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v52 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v53 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
