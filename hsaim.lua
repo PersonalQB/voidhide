@@ -354,12 +354,13 @@ end
 -- a Humanoid, tracks HP so the damage the game actually applied is shown.
 local SHOT_DEBUG_LIFE = 1.5 -- seconds a line stays on screen
 local SHOT_DEBUG_MAX = 8
-local SHOT_REMOTE_WINDOW = 0.5 -- a shot ray must be followed by the fire remote within this
+local SHOT_REMOTE_WINDOW = 0.5 -- a shot ray and the fire remote must land within this of each other
 local shotDebug = {}
 -- last shot-like Raycast, committed to a debug line only when the game actually
--- fires a remote afterwards (ambient aim/camera/wall rays never do)
+-- fires a remote near it (ambient aim/camera/wall rays never do)
 local pendingShot = nil
 local lastFireRemoteName = "none"
+local lastFireAt = -1e9 -- clock of the last shot remote, either side of the ray
 local shotDebugCommitted = 0
 
 local function clearShotDebug()
@@ -447,6 +448,28 @@ local function recordShot(origin, hitPos, inst)
 		line = line,
 		label = label,
 	}
+end
+
+-- Commit the buffered ray only when a fire remote fired within the window, on
+-- either side of it. The old code only accepted "ray first, remote next", but
+-- the game can fire its remote before it raycasts (server asks, client then
+-- traces); that order left every real shot pending forever and the overlay
+-- looked dead while hits landed. Symmetric window fixes both orders.
+local function commitShotIfFresh()
+	local p = pendingShot
+	if not p then
+		return
+	end
+	if math.abs(os.clock() - lastFireAt) > SHOT_REMOTE_WINDOW then
+		return
+	end
+	pendingShot = nil
+	shotDebugCommitted = shotDebugCommitted + 1
+	-- deferred: recordShot does Instance namecalls and would clobber the
+	-- method oldNamecall still needs for the call we are inside of
+	task.defer(function()
+		pcall(recordShot, p.origin, p.hitPos, p.inst)
+	end)
 end
 
 local function updateShotDebug(cam)
@@ -2382,7 +2405,7 @@ local function collectDump()
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
 	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
-	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " remote=", tostring(lastFireRemoteName))
+	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -2938,8 +2961,10 @@ do
 		end
 
 		-- The probed fire remote is Remotes.Event fired with no args. Accept the
-		-- known names, or a no-arg RemoteEvent fire as fallback so a renamed
-		-- remote still traces while unrelated arg-carrying remotes do not.
+		-- known names, a parent called Remotes, a shot-ish name (renamed remote
+		-- that passes args), or a no-arg RemoteEvent/RemoteFunction fire, so a
+		-- renamed remote still traces while unrelated arg-carrying remotes do not.
+		local SHOT_REMOTE_WORDS = { "shot", "fire", "shoot", "gun", "weapon", "bullet", "damage" }
 		local function isShotRemote(obj, argc)
 			if not obj then
 				return false
@@ -2953,7 +2978,17 @@ do
 				if p ~= nil and p.Name == "Remotes" then
 					return true
 				end
-				return argc == 0 and safeCall(obj, "IsA", "RemoteEvent") == true
+				local low = string.lower(n)
+				for _, word in ipairs(SHOT_REMOTE_WORDS) do
+					if string.find(low, word, 1, true) then
+						return true
+					end
+				end
+				if argc == 0 then
+					return safeCall(obj, "IsA", "RemoteEvent") == true
+						or safeCall(obj, "IsA", "RemoteFunction") == true
+				end
+				return false
 			end)
 			return ok and yes
 		end
@@ -2964,20 +2999,14 @@ do
 			end
 			local method = getnamecallmethod()
 			local cameraCall = fromCameraModule()
-			-- commit the buffered shot when the local fire remote fires shortly after
+			-- a fire remote marks the shot; the shot-like ray that follows it (or
+			-- preceded it, the game fires before raycasting on some weapons)
+			-- within the window is the one that gets drawn
 			if method == "FireServer" or method == "InvokeServer" then
 				lastFireRemoteName = remoteLabel(self)
-				if pendingShot and isShotRemote(self, select("#", ...)) then
-					local p = pendingShot
-					pendingShot = nil
-					if os.clock() - p.at <= SHOT_REMOTE_WINDOW then
-						shotDebugCommitted = shotDebugCommitted + 1
-						-- deferred: recordShot does Instance namecalls and would
-						-- clobber the method oldNamecall needs for this FireServer
-						task.defer(function()
-							pcall(recordShot, p.origin, p.hitPos, p.inst)
-						end)
-					end
+				if isShotRemote(self, select("#", ...)) then
+					lastFireAt = os.clock()
+					commitShotIfFresh()
 				end
 			end
 			if silentPos == nil then
@@ -2992,6 +3021,7 @@ do
 						local res = oldNamecall(self, ...)
 						if res then
 							pendingShot = { origin = origin, hitPos = res.Position, inst = res.Instance, at = os.clock() }
+							commitShotIfFresh()
 						end
 						return res
 					end
@@ -3030,6 +3060,7 @@ do
 								local own = oldNamecall(self, ...)
 								if CONFIG.DebugShots and own then
 									pendingShot = { origin = origin, hitPos = own.Position, inst = own.Instance, at = os.clock() }
+									commitShotIfFresh()
 								end
 								return own
 							end
@@ -3039,6 +3070,7 @@ do
 							end
 							if CONFIG.DebugShots then
 								pendingShot = { origin = origin, hitPos = res.Position, inst = inst, at = os.clock() }
+								commitShotIfFresh()
 							end
 							return res
 						end
@@ -3379,4 +3411,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v57 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v58 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
