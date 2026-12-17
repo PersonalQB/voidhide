@@ -2,31 +2,37 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-15 (health bar vertical alignment fix, `v45`)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=45"))()`
+Last reviewed: 2026-12-17 (`v50` internalRay scope + config load fix)
+
+## Version / loadstring status
+
+- **Local `hsaim.lua` version: `v50`** (header `[hsaim] v50 loaded` print).
+- **GitHub `main` raw serves: `v50`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Loadstring is up to date with local code.**
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=50"))()`
+- **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 >
-> **Push reminder:** local edits do nothing for the user — the loadstring pulls from GitHub `main`. `git add hsaim.lua hsaim-status.md && git commit && git push`, then confirm the raw URL serves the new `vNN` before replying.
+> **Push rule (user, 2026-12-16): DO NOT push unless the user explicitly says so.** Commit/push only on their word. Every time, before ending a reply that touched `hsaim.lua` or `hsaim-status.md`, remind the player that local edits are not live for them until they say to push — the loadstring pulls from GitHub `main`. When they do say push: `git add hsaim.lua hsaim-status.md && git commit && git push`, then confirm the raw URL serves the new `vNN` before replying.
 
 ---
 
 ## Current task (open)
 
-**Live-verify the v34 vehicle fix (seated / in-car shooting).**
+**Live-verify the v46 car-shot change (anticheat flags on vehicle targets).**
 
-Reported bug (2026-12-15): aiming at a seated / in-car player worked for exactly one shot and then the weapon refused to fire again; when the shooter was seated too, silent aim stopped working entirely.
+Reported (2026-12-16): shooting a player seated in a car got flagged far more often than shooting a ground player. Root cause: v34 made every car shot pierce the car shell client-side so the redirected ray could reach the occupant. Ground shots are a straight line the server can reproduce; through-car hits are a wallbang to server-side hit validation.
 
-Root causes found and fixed in v34:
+v46 changes:
 
-1. **Linked fire loop.** `excludeVehicle` removed the *entire* vehicle model from the game's own `Raycast` params. The game then received `nil` (or a hit hundreds of studs away) where its real shot would have returned the car — its fire routine no longer reset, so the next shot never fired. v34 pierces one part at a time (only the exact car part in the line of fire, ≤ `SilentPierceDepth` layers) and, if the redirect still yields nothing, returns the game's own untouched shot.
-2. **Target character misidentified.** When a car system parents the seated character under the car model, `part:FindFirstAncestorOfClass("Model")` returned the *car*, so `silentChar` had no Humanoid, `silentVehicle` stayed nil and nothing was excluded. Now taken from `Player.Character` (ancestor walk only as fallback).
-3. **Shooter seated too.** The car the shooter sits in is usually not in the game's exclude list (it excludes the character, not the interior), so the shot died on the own roof. Own vehicle is now pierceable as well (memoised 0.5s).
-4. **Origin gate.** `looksLikeShot` only accepted origins within 12 studs of the camera; seated shots cast from the seat / a muzzle part on the car. Origin is now accepted near camera, near `HumanoidRootPart`, or near the shooter's `SeatPart`.
+1. `visibleVehiclePart` runs when the silent target has a vehicle: tests the chosen part then Head / torso / HRP (0.1s cache, own char + own vehicle excluded) with a camera ray. If a body part is exposed, silent aim uses that part, so the shot has a clear line and needs zero piercing.
+2. If no part is exposed (fully enclosed car), the silent redirect is skipped for that target (`silentCarSkip`) and the game's own ray plays out on the shell. New persisted toggle `CarWallbang` (default **false**) restores the old v34 pierce path when ON.
+3. F8 `silent:` line now includes `skipped=` (shot-like rays passed through while the car target was fully enclosed).
 
-Verify: shoot a seated driver twice in a row (second shot must fire), sit in a car and shoot another seated player, and check F8 `silent:` line — expect `hits=` to rise, `pierced=` small (1–3 per car shot).
+Verify: shoot a seated driver with an exposed head/torso — expect `hits=` up, `pierced=` 0; shoot a fully enclosed driver with `Car Wallbang` OFF — expect `skipped=` up and no hit; turn `Car Wallbang` ON and repeat for the old behavior.
 
-Not started: per-weapon sensitivity profiles.
+Prior open item still pending: live-verify the v34 vehicle fix details (second shot fires, seated shooter); `v35`–`v45` were ESP-only, v46 is the first silent-aim change since v34.
 
 ---
 
@@ -38,12 +44,13 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 |---|---|
 | Visual aim (Mouse Aim) | Drives the game's own camera via `mousemoverel` deltas until the target sits on the cursor/crosshair. Falls back to writing `Camera.CFrame` if the game ignores injected mouse for ~1.5s. |
 | Visual aim (Camera fallback) | `aimCFrame` owned rotation, written at `RenderPriority.Last` + `PreRender`. Used when `Mouse Aim` off or ignored. |
-| Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. Vehicle shots pierce car layers one part at a time and always return a real hit to the game. |
+| Silent aim | `hookmetamethod` `__namecall` spoofs `ScreenPointToRay`, `ViewportPointToRay`, `workspace:Raycast`, `FindPartOnRay*`, `GetMouseLocation`; lazy `__index` hook spoofs `mouse.Hit/Target/UnitRay/Origin/X/Y`. Installed only while `SilentAim` is on. Ray spoofing is gated by `looksLikeShot` so movement raycasts are untouched. Vehicle targets prefer an exposed body part (clear camera line, zero piercing); fully enclosed targets are skipped unless `Car Wallbang` is ON, in which case car layers are pierced one part at a time and a real hit is always returned. |
 | ESP | Quiet `Highlight` chams (AlwaysOnTop, 84% fill transparency) + two separate no-backdrop BillboardGuis: centered Gotham name plate above the head (120×18), and a detached health widget left of the body. The health bar is an upright square-cornered bar (no `UICorner`, `HP_BAR_ANGLE = 0`, width tapers 2–5px with projected height, min height 8px) whose pixel height is the character's projected body height (from `GetBoundingBox()` + `WorldToViewportPoint`, fallback focal/distance), so it always spans the player top-to-bottom at any range; `updateHpWidget` runs every render frame to place it 1.75 studs to camera-left of the live body center and resize to projected height (bounding box cached at the 0.15s ESP tick, live root position + cached center offset per frame). Bar fills bottom-up with a thin black outline, HP number sits unrotated under the bar's bottom end; bar color is bright green→yellow→red (`barColor`), chams keep the muted mint→amber→coral ramp (`healthColor`); refreshed every 0.15s. |
 | Target pick | `Screen` (closest to cursor/crosshair), `Distance` (closest in studs), `Health` (lowest HP). |
 | Aim Part | `Head`, `Body` (UpperTorso → Torso → LowerTorso → HumanoidRootPart), `Random` (per-target roll, honours `Head Chance`, capped at 2 heads in a row). |
 | Config | `hsaim_config.txt` (`hsaim_config v2` line format, enums as `enum:KeyCode:Name` via `tostring`), plus in-session memory cache `getgenv().hsaim_mem`. Debounced 0.25s autosave. |
 | Lifecycle | `RightShift` menu, menu `Unload` + `Reload (fetch latest)` buttons, `END` key unload, `getgenv().hsaim_unload()`, `getgenv().hsaim_reload(url)`. |
+| Debug shots | Menu toggle `Debug Shots (ray+dmg)` (`DebugShots`, default off). Every shot-like `workspace:Raycast` that reaches the hook (redirected, skipped or plain) draws a screen line from the ray origin to the returned hit point and a label at the hit: green line + `Name dmg N hp A>B` when the hit is a character with a Humanoid (damage tracked as HP delta over 1.5s; first frame HP hits 0 freezes the kill label so a fast respawn cannot overwrite it), orange line + part name `(no dmg)` otherwise. A run holds at most 8 lines and each fades out after 1.5s. |
 
 ---
 
@@ -83,7 +90,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 21. Silent aim hooks: `restoreHooks`, `__namecall` wrapper (pass-through unless silent active; methods list), lazy `__index` wrapper for `Mouse` fields, `setMouseHook` real implementation, install/restore
 22. `unload` (save config, restore hooks, reset state, unbind render, disconnect, destroy GUIs incl. debug)
 23. `getgenv().hsaim_unload`, `getgenv().hsaim_reload` (`SELF_URL`, `pickRequest` fallbacks `request`/`http_request`/`syn.request`/`http.request`, watchdog 9s, fetch BEFORE unload, `loadstring` then run)
-24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`v33`), ESP refreshed from render every 0.15s
+24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`vNN` matching the header), ESP refreshed from render every 0.15s
 
 ---
 
@@ -99,7 +106,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Defensive scan**: per-player `pcall`, part-parent checks, guarded raycast, guarded collision velocity read, dead detection by `Humanoid:GetState() == Dead` (tolerates custom health systems that zero Health on hit).
 - **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
 - **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
-- **In-car targets handled, without breaking the fire loop**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan near the hit), `silentChar` comes from `Player.Character` so car systems that parent the seated character under the car model no longer confuse it, and the redirected shot *pierces one part at a time* (≤ `SilentPierceDepth` layers) instead of deleting the whole vehicle from the game's raycast. The shooter's own car is pierceable too. If the redirect returns nothing the game's own shot is handed back untouched, so the weapon can never wedge on a `nil` hit. F8 dump shows `silent: vehicle= char= shots= hits= pierced=`.
+- **Car shots no longer wallbang by default (v46)**: when a silent target is in a vehicle, `visibleVehiclePart` tests the chosen part then head/torso/root with a 0.1s-cached camera ray (own char + own vehicle excluded) and aims at the first exposed part, so the shot lands on a clear line the server can reproduce (`pierced=` stays 0). Fully enclosed targets get `silentCarSkip`: the game's own ray plays out on the shell, F8 shows `skipped=`. `CarWallbang` toggle (default OFF) restores the v34 pierce path for enclosed targets.
+- **In-car targets handled, without breaking the fire loop**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan near the hit), `silentChar` comes from `Player.Character` so car systems that parent the seated character under the car model no longer confuse it, and the redirected shot *pierces one part at a time* (≤ `SilentPierceDepth` layers) instead of deleting the whole vehicle from the game's raycast. The shooter's own car is pierceable too. If the redirect returns nothing the game's own shot is handed back untouched, so the weapon can never wedge on a `nil` hit. F8 dump shows `silent: vehicle= char= shots= hits= pierced= skipped=`.
 - **Loadstring reruns replace the old instance**: if `getgenv().hsaim_loaded` is set, the new script calls the previous `hsaim_unload()` instead of silently returning, so updated menu/ESP code actually appears without rejoining.
 - **ESP is no-backdrop and readable**: `Highlight` chams with 84% fill transparency. Name plate (120×18) and health widget (40×bodyH+14) are two independent BillboardGuis; the health bar sits upright with square corners on the left side of the body and its height equals the player's projected body height (top-to-bottom) at any range; bar width (2–5px) and HP text size (7–11) taper with projected height so far targets do not get a chunky bar; the HP number sits below the bar. Bar color is a bright green→yellow→red ramp with a black outline; chams keep the muted mint→amber→coral ramp.
 - **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
@@ -124,6 +132,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Shot path confirmed client-side** (Hoodside: `workspace:Raycast` from camera, no-arg `Remotes.Event` afterwards). Silent aim can work; it cannot help games that validate server-side.
 - **Ray gate is heuristic** (`|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` of the camera / local root / own seat). A shot fired from far off all three, or a ray that happens to be near-vertical, is not redirected. Tune `SilentRayMaxOrigin` (4–40, persisted) if shots stop registering.
 - **Vehicle piercing relies on `SeatPart` / a `Seat` occupant in the hit's model.** Custom car systems that neither seat the Humanoid nor expose a seat are not detected; F8 `silent: vehicle=none` while shooting a driver means the game uses such a system (needs a probe/dump of the car model hierarchy). If the game's `RaycastParams.FilterType` is `Include`, the params cannot be extended, so nothing gets pierced.
+- **Visible-part check is camera-ray based (v46)**: it only accepts a part if `Workspace:Raycast(cameraPos → partPos)` hits the target char first under `rayParams` (respects `CanCollide`; glass/non-collidable parts don't block). If the game uses its own weapon filter or a muzzle origin far from the camera, an exposed part could still be judged enclosed; `CarWallbang` is the escape hatch. The 0.1s cache can keep a blocked part for up to 0.1s after cover changes.
+- **Car shots in exposed-part mode cannot hit an enclosed target at all** while `CarWallbang` is OFF; that is deliberate (server-reproducible hits only), not a bug.
 - **`SilentPierceDepth` caps at 6 layers**: an armoured car with more separate query-able layers than that still blocks the shot, and the game gets the last (car) hit instead of the player.
 - **Piercing is limited to parts of the target's car, the shooter's car, or a hit within 24 studs of the target**; anything else is returned untouched (no general wallbang).
 - **`__namecall` hook is always installed** (needed for `GetMouseLocation` spoof); if the executor restores metatable or game replaces it, silent aim silently stops working until reload.
@@ -151,27 +161,34 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Priority backlog (next tasks)
 
 ### Immediate
-1. **Live test the v34 seated/car path**: shoot a seated driver twice in a row (second shot must actually fire), then sit in a car and shoot another seated player. F8 `silent:` line should show `hits=` climbing and `pierced=` of 1–3 per car shot. If the weapon still locks after one shot, raise `SilentPierceDepth` (persisted config key, 1–6) and capture the F8 dump.
-2. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after the widened origin gate (`HumanoidRootPart` / `SeatPart` accepted).
-3. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
-4. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
-5. **ESP pass after live look**: check name/bar alignment at distance and in cars, decide whether to add a distance cull, `StudsOffsetWorldSpace`, or a scale option.
+1. **Live test the v47 debug overlay**: toggle `Debug Shots (ray+dmg)`, fire at a ground player (green line, `dmg` reflects real health drop) and at a car/shell (orange line on car part, `(no dmg)`), confirm lines bound at 8 and clear on unload.
+1. **Live test the v46 car path**: shoot a seated driver with an exposed part (`hits=` up, `pierced=` 0, no flag), shoot a fully enclosed driver with `Car Wallbang` OFF (`skipped=` up, shell hit, no flag), then turn `Car Wallbang` ON to confirm old behavior returns if needed. Also confirm v34 leftovers still hold: seated shooter works, second shot fires.
+2. **Live test the v34 seated/car path**: shoot a seated driver twice in a row (second shot must actually fire), then sit in a car and shoot another seated player. F8 `silent:` line should show `hits=` climbing and `pierced=` of 1–3 per car shot. If the weapon still locks after one shot, raise `SilentPierceDepth` (persisted config key, 1–6) and capture the F8 dump.
+3. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after the widened origin gate (`HumanoidRootPart` / `SeatPart` accepted).
+4. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
+5. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
+6. **ESP pass after live look**: check name/bar alignment at distance and in cars, decide whether to add a distance cull, `StudsOffsetWorldSpace`, or a scale option.
 
 ### Aim tuning
-5. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
-6. Per-weapon/ADS sensitivity profiles; reset `mouseGain` on FOV change already exists — extend to known weapon changes if needed.
-7. Manual `MaxDistance` slider.
-8. Optional aim smoothing key or hold behavior on mobile touch.
+7. Optional `Mouse Aim Strength` slider (scales `mouseGain`), because `Smoothness` does not affect the mouse loop.
+8. Per-weapon/ADS sensitivity profiles; reset `mouseGain` on FOV change already exists — extend to known weapon changes if needed.
+9. Manual `MaxDistance` slider.
+10. Optional aim smoothing key or hold behavior on mobile touch.
 
 ### Robustness
-9. Silent aim fallback: detect when game's metatable is replaced or hooks are dead and surface in HUD (`hook dead`).
-10. `randomPart`/`headStreak` per-player cap option.
-11. Repo syntax check script (`luaparser` one-liner is currently ad-hoc).
-12. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
-13. Surface failed auto-replace in HUD (`old instance has no unload - clear hsaim_loaded`) instead of only a warn.
-14. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
+11. Silent aim fallback: detect when game's metatable is replaced or hooks are dead and surface in HUD (`hook dead`).
+12. `randomPart`/`headStreak` per-player cap option.
+13. Repo syntax check script (`luaparser` one-liner is currently ad-hoc).
+14. `unload` on `Player.CharacterRemoving`? (not needed unless issues).
+15. Surface failed auto-replace in HUD (`old instance has no unload - clear hsaim_loaded`) instead of only a warn.
+16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Pre-push review fixes. (a) `internalRay` was declared at line 886 but used by `resolve` at line 843, so the wall-check ray wrote a global while the `__namecall` hook read the later local (always false): the wall-check `Workspace:Raycast` was being treated as a game shot and redirected to `silentPos`, which both defeated Wall Check and inflated `silentShots`. Moved the `local internalRay = false` declaration up before `resolve`. (b) `loadConfig()` was only called when `fsOK` was true, so on executors without file functions the in-session `MEM` cache was never applied on reload; now `loadConfig()` runs unconditionally in both branches. Version `v50`.
+- **2026-12-16** — ESP name bridge for the separate local-only name spoofer `hsname.lua`: new `displayNameFor(plr)` reads `getgenv().hsname_display` (pcall, falls back to `plr.Name`) and is used in `makeEsp` + `updateEsp` so ESP tags show the spoofed name instead of fighting the label sweep. No behavior change when hsname is not loaded. Version `v49`.
+- **2026-12-16** — Shot debug kill freeze: in `updateShotDebug`, when a tracked Humanoid's HP reaches 0 (`hp <= 0` while `hp0 > 0`), the entry is marked `done` and its label frozen at `dmg <hp0> hp <hp0>>0`, so a respawn inside the 1.5s window cannot overwrite the kill with the new character's full HP. Normal live deltas unchanged. Version `v48`.
+- **2026-12-16** — Shot debug overlay: new persisted toggle `DebugShots` (menu `Debug Shots (ray+dmg)`), `recordShot`/`updateShotDebug`/`clearShotDebug` on `drawGui`. Draws origin→hit screen line per shot-like `Raycast` (redirected, car-skip or plain game shot), green for Humanoid hits with `Name dmg N hp A>B` tracked from `Humanoid.Health` delta over 1.5s, orange with part name + `(no dmg)` for world hits; max 8 lines, 1.5s fade, cleared on unload / toggle off. Version `v47`.
+- **2026-12-16** — Car-shot anticheat flagging fix: new `visibleVehiclePart` picks an exposed body part (camera ray, 0.1s cache, own char/vehicle excluded) so car shots land on a clear line instead of piercing the car shell; fully enclosed car targets are skipped (`silentCarSkip`, F8 `skipped=`) unless new persisted toggle `CarWallbang` (default false) is ON. Menu row `Car Wallbang`. Version `v46`.
 - **2026-12-15** — ESP health bar drifting upward with distance fixed: the half-label-strip vertical compensation was applied with the wrong sign (+shiftWorld), pushing the bar up (and the fixed pixel offset looked worse the smaller the far target got); now shifted DOWN by half the label strip so bar center = body center and the HP label hangs below the feet. Version `v45`.
 - **2026-12-15** — ESP health widget no longer choppy when moving: placement/height moved out of the 0.15s `updateEsp` tick into `updateHpWidget(e, cam)` called every render frame; bounding box cached (`worldH`, center offset relative to `HumanoidRootPart`) at the ESP tick, live root position per frame; `pcall` per entry in render. Version `v44`.
 - **2026-12-15** — ESP health bar: removed `UICorner` from track/fill (square corners); far-distance fix: min bar height 24 → 8px, bar width tapers `clamp(bodyPx * 0.03, 2, 5)`, HP text size tapers `clamp(bodyPx * 0.045, 7, 11)` so distant targets no longer get an oversized bar/text covering the name. Version `v43`.
@@ -210,13 +227,13 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 
 ## Notes for follow-up agents
 
-- **Always update this file** after any change to `hsaim.lua`: edit Done log, Good/Bad, backlog. Keep it short and factual.
-- **Always commit AND push `hsaim.lua` after editing.** The user loads `https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=N`, which only serves what is pushed to `main`. Local edits alone mean the user's game keeps running the old version (this happened: v35–v39 were local-only, raw stayed on v34 and the user saw the stale ESP). After pushing, verify the raw URL actually serves the expected version (grep the `[hsaim] vNN loaded` print via `Invoke-WebRequest` with a cache-buster) before telling the user it's ready. Commit only `hsaim.lua` + `hsaim-status.md` unless asked; leave `voidhide.lua`/`voidhide-status.md` alone.
+- **Always update this file** after any change to `hsaim.lua`: edit the "Version / loadstring status" block (local version, raw version, up to date yes/no), Done log, Good/Bad, backlog. Keep it short and factual. Never claim the loadstring is current without checking the raw URL.
+- **Push only when the user says so.** Local edits do nothing for the player — the loadstring pulls `https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=N`, which only serves what is pushed to `main` (this happened: v35–v39 were local-only, raw stayed on v34 and the user saw the stale ESP). Do not commit or push unprompted; instead **remind the player every time** that the changes are local-only until they say push. Once they say push: `git add hsaim.lua hsaim-status.md && git commit && git push`, verify the raw URL serves the expected `vNN` (grep the `[hsaim] vNN loaded` print via `Invoke-WebRequest` with a cache-buster) before telling them it's live. Commit only `hsaim.lua` + `hsaim-status.md` unless asked; leave `voidhide.lua`/`voidhide-status.md` alone.
 - User is on **mobile** (no console copy, no END key) — every new action needs a menu button or `getgenv()` hook, and diagnostics need the `F8` panel + copy button or a similar UI.
 - Use tabs, `pcall` around engine reads, comments explain why.
 - `Reload` fetches raw GitHub with a cache-buster query; the `?v=N` in the loadstring is only CDN cache-busting, the script's own version is the `print("[hsaim] vNN loaded...")` string. Bump it on every push.
 - `voidhide.lua` and `voidhide-status.md` are separate; do not edit unless asked.
-- Companion tools: `hsdump.lua` (script browser, `+hsdump-status.md`), `hsgrep.lua` (headless source grep, `+hsgrep-status.md`), `hsprobe.lua` (runtime call probe, `+hsprobe-status.md`).
+- Companion tools: `hsdump.lua` (script browser, `+hsdump-status.md`), `hsgrep.lua` (headless source grep, `+hsgrep-status.md`), `hsprobe.lua` (runtime call probe, `+hsprobe-status.md`), `hsname.lua` (local-only name spoofer for recordings, `+hsname-status.md`; sets `getgenv().hsname_display`, which v49 ESP reads).
 - **Do not decompile this game to answer questions.** It replicates ~42,570 ModuleScripts; `hsdump`/`hsgrep` both crashed the mobile client on a full sweep. `hsprobe` answered the shot-path question in one session with no decompiling — reach for it first.
 - Probe findings (2026-12-15): shots = `workspace:Raycast(cameraPos, aimDir, params)`; `Remotes.Event` fired with no args; `Remotes.WeaponRemotes.Select` for weapon switch; `ViewportPointToRay` only at viewport corners; `GetMouseLocation` heavy for UI.
 - Lua syntax is checked with `luaparser` (`python -c "from luaparser import ast; ast.parse(open('hsaim.lua').read())"`) before every push.

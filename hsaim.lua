@@ -41,7 +41,9 @@ local CONFIG = {
 	SilentRayGate = true, -- only redirect rays that look like shots (not movement/ground checks)
 	SilentRayMaxOrigin = 12, -- studs: shot rays start at the camera, not across the map
 	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
+	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
+	DebugShots = false, -- draw shot ray line + damage dealt on screen
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
@@ -279,10 +281,8 @@ local function scheduleSave()
 	end
 end
 
-local configLoaded = false
-if fsOK then
-	configLoaded = loadConfig()
-end
+-- loadConfig exists in both branches: file+MEM with fs, MEM only without fs
+local configLoaded = loadConfig()
 
 ---------------------------------------------------------------------------
 -- draw layer: gui only, works without the Drawing library
@@ -349,6 +349,177 @@ do
 	hudGui.Parent = sg
 end
 
+-- Shot debug overlay: every shot-like Raycast that reaches the hook draws a
+-- line from its origin to the returned hit point and, when the hit belongs to
+-- a Humanoid, tracks HP so the damage the game actually applied is shown.
+local SHOT_DEBUG_LIFE = 1.5 -- seconds a line stays on screen
+local SHOT_DEBUG_MAX = 8
+local shotDebug = {}
+
+local function clearShotDebug()
+	for i = #shotDebug, 1, -1 do
+		local e = shotDebug[i]
+		if e.line then
+			e.line:Destroy()
+		end
+		if e.label then
+			e.label:Destroy()
+		end
+		shotDebug[i] = nil
+	end
+end
+
+local function recordShot(origin, hitPos, inst)
+	if not (CONFIG.DebugShots and drawGui and typeof(origin) == "Vector3" and typeof(hitPos) == "Vector3") then
+		return
+	end
+	-- cap the number of live lines so automatic fire on mobile cannot keep climbing
+	while #shotDebug >= SHOT_DEBUG_MAX do
+		local old = table.remove(shotDebug, 1)
+		if old then
+			if old.line then
+				old.line:Destroy()
+			end
+			if old.label then
+				old.label:Destroy()
+			end
+		end
+	end
+	local hum, hp0, name = nil, nil, "?"
+	if inst then
+		local okN, n = pcall(function()
+			return inst.Name
+		end)
+		if okN and type(n) == "string" then
+			name = n
+		end
+		local model = inst:FindFirstAncestorOfClass("Model")
+		if model then
+			local okH, h = pcall(function()
+				return model:FindFirstChildOfClass("Humanoid")
+			end)
+			if okH and h then
+				hum = h
+				local okP, hp = pcall(function()
+					return h.Health
+				end)
+				if okP and type(hp) == "number" then
+					hp0 = hp
+				end
+			end
+		end
+	end
+	local isCharHit = hum ~= nil and hp0 ~= nil
+	local line = Instance.new("Frame")
+	line.Name = "ShotRay"
+	line.AnchorPoint = Vector2.new(0, 0.5)
+	line.BackgroundColor3 = isCharHit and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 180, 70)
+	line.BackgroundTransparency = 0.15
+	line.BorderSizePixel = 0
+	line.ZIndex = 2
+	line.Parent = drawGui
+	local label = Instance.new("TextLabel")
+	label.Name = "ShotDmg"
+	label.AnchorPoint = Vector2.new(0, 0.5)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.Code
+	label.TextSize = 12
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextColor3 = line.BackgroundColor3
+	label.TextStrokeTransparency = 0.25
+	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	label.ZIndex = 2
+	label.Text = name
+	label.Parent = drawGui
+	shotDebug[#shotDebug + 1] = {
+		origin = origin,
+		hitPos = hitPos,
+		name = name,
+		hum = hum,
+		hp0 = hp0,
+		born = os.clock(),
+		line = line,
+		label = label,
+	}
+end
+
+local function updateShotDebug(cam)
+	if not CONFIG.DebugShots then
+		if #shotDebug > 0 then
+			clearShotDebug()
+		end
+		return
+	end
+	if #shotDebug == 0 then
+		return
+	end
+	local now = os.clock()
+	local vp = cam.ViewportSize
+	for i = #shotDebug, 1, -1 do
+		local e = shotDebug[i]
+		local age = now - e.born
+		if age >= SHOT_DEBUG_LIFE then
+			e.line:Destroy()
+			e.label:Destroy()
+			table.remove(shotDebug, i)
+		else
+			local fade = 1 - age / SHOT_DEBUG_LIFE
+			local okO, so = pcall(function()
+				return cam:WorldToViewportPoint(e.origin)
+			end)
+			local okH, sh = pcall(function()
+				return cam:WorldToViewportPoint(e.hitPos)
+			end)
+			if okO and okH then
+				-- camera position projects with z ~= 0; fall back to screen center
+				local ax, ay = so.X, so.Y
+				if so.Z <= 0 then
+					ax, ay = vp.X * 0.5, vp.Y * 0.5
+				end
+				local bx, by = sh.X, sh.Y
+				local dx, dy = bx - ax, by - ay
+				local len = math.sqrt(dx * dx + dy * dy)
+				local line = e.line
+				line.Visible = sh.Z > 0
+				if sh.Z > 0 then
+					line.Position = UDim2.fromOffset(ax, ay)
+					line.Size = UDim2.fromOffset(math.max(len, 1), 2)
+					line.Rotation = math.deg(math.atan2(dy, dx))
+					line.BackgroundTransparency = 1 - 0.85 * fade
+				end
+				local label = e.label
+				label.Position = UDim2.fromOffset(bx + 10, by)
+				label.TextTransparency = math.clamp(1 - fade * 1.1, 0, 1)
+				if e.hum and e.hp0 then
+					if e.done then
+						-- kill already recorded; a fast respawn would overwrite the 0 with full HP
+						label.Text = e.doneText
+					else
+						local okP, hp = pcall(function()
+							return e.hum.Health
+						end)
+						if okP and type(hp) == "number" then
+							local hp1 = math.max(0, hp)
+							if hp1 <= 0 and e.hp0 > 0 then
+								e.done = true
+								e.doneText = string.format("%s  dmg %d  hp %d>0", e.name, math.floor(e.hp0 + 0.5), math.floor(e.hp0 + 0.5))
+								label.Text = e.doneText
+							else
+								local dmg = math.max(0, e.hp0 - hp1)
+								label.Text = string.format("%s  dmg %d  hp %d>%d", e.name, math.floor(dmg + 0.5), math.floor(e.hp0 + 0.5), math.floor(hp1 + 0.5))
+							end
+						else
+							label.Text = e.name
+						end
+					end
+				else
+					label.Text = e.name .. "  (no dmg)"
+				end
+			end
+		end
+	end
+end
+
 ---------------------------------------------------------------------------
 -- aim helpers
 ---------------------------------------------------------------------------
@@ -374,6 +545,9 @@ local function isCenterMode()
 end
 
 local internalRef = false
+-- declared before resolve(): resolve's wall-check Raycast runs through __namecall,
+-- and the hook must see this local, not a global shadow
+local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
 local hookState = { couldHook = false, namecall = false, mouse = false }
 
@@ -708,8 +882,74 @@ local silentVehicle = nil
 local silentShots = 0
 local silentHits = 0
 local silentPierced = 0
-local internalRay = false
+local silentSkipped = 0
+local silentCarSkip = false
 local setMouseHook = function() end -- installed later, no-op until then
+
+-- Exposed-part pick for vehicle targets. Piercing the car shell for every
+-- seated shot works client-side, but the server can reproduce the real ray
+-- and sees a bullet go through the door: that is a wallbang and gets flagged
+-- far more than a ground shot. Prefer a body part the camera can see without
+-- crossing the car, so the hit is one a legit player could have made.
+local vehicleVisChar, vehicleVisPart, vehicleVisPreferred, vehicleVisAt = nil, nil, nil, 0
+local function visibleVehiclePart(char, vehicle, cam, preferred)
+	local now = os.clock()
+	if vehicleVisChar == char and vehicleVisPreferred == preferred and now - vehicleVisAt < 0.1 then
+		return vehicleVisPart
+	end
+	vehicleVisChar, vehicleVisPreferred, vehicleVisAt = char, preferred, now
+	vehicleVisPart = nil
+	local origin = cam.CFrame.Position
+	-- the shooter's own car must not count as an obstruction (camera sits inside it)
+	local myChar = LocalPlayer.Character
+	local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+	local myVeh = myChar and vehicleOf(myChar, myHum) or nil
+	local rp = myVeh and excludeVehicle(rayParams, myVeh, myChar) or rayParams
+	local cand, seen = {}, {}
+	local function add(p)
+		if p and not seen[p] and p:IsA("BasePart") then
+			seen[p] = true
+			cand[#cand + 1] = p
+		end
+	end
+	add(preferred)
+	add(char:FindFirstChild("Head"))
+	add(char:FindFirstChild("UpperTorso"))
+	add(char:FindFirstChild("Torso"))
+	add(char:FindFirstChild("LowerTorso"))
+	add(char:FindFirstChild("HumanoidRootPart"))
+	if #cand == 0 then
+		local okD, desc = pcall(function()
+			return char:GetDescendants()
+		end)
+		if okD and desc then
+			for _, d in ipairs(desc) do
+				if #cand >= 6 then
+					break
+				end
+				add(d)
+			end
+		end
+	end
+	for _, p in ipairs(cand) do
+		local okP, pos = pcall(function()
+			return p.Position
+		end)
+		if okP and typeof(pos) == "Vector3" then
+			local delta = pos - origin
+			if delta.Magnitude >= 0.5 then
+				local okR, hit = pcall(function()
+					return Workspace:Raycast(origin, delta, rp)
+				end)
+				if okR and hit and hit.Instance and hit.Instance:IsDescendantOf(char) then
+					vehicleVisPart = p
+					return p
+				end
+			end
+		end
+	end
+	return nil
+end
 
 local function scoreFor(plr, pos, dist, camPos)
 	if CONFIG.TargetMode == "Distance" then
@@ -843,6 +1083,19 @@ local HP_SIDE_GAP = 1.75
 local HP_BAR_MIN_PX = 8
 local HP_BAR_W_RATIO = 0.03
 
+-- name spoofer bridge: hsname.lua exposes getgenv().hsname_display so ESP
+-- tags follow the locally spoofed name instead of the replicated one
+local function displayNameFor(plr)
+	local hook = getgenv().hsname_display
+	if type(hook) == "function" then
+		local ok, n = pcall(hook, plr)
+		if ok and type(n) == "string" and n ~= "" then
+			return n
+		end
+	end
+	return plr.Name
+end
+
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_cham"
@@ -875,7 +1128,7 @@ local function makeEsp(plr, char, head)
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
 	lbl.TextTruncate = Enum.TextTruncate.AtEnd
-	lbl.Text = plr.Name
+	lbl.Text = displayNameFor(plr)
 	lbl.Parent = bb
 
 	-- health widget: separate billboard pinned left of the body, spanning the
@@ -980,7 +1233,7 @@ local function updateEsp()
 			local frac = math.clamp(hp / max, 0, 1)
 			local col = healthColor(frac)
 
-			e.lbl.Text = plr.Name
+			e.lbl.Text = displayNameFor(plr)
 			e.hpLbl.Text = tostring(math.ceil(hp))
 			e.barFill.Size = UDim2.fromScale(1, frac)
 			e.barFill.BackgroundColor3 = barColor(frac)
@@ -1332,6 +1585,34 @@ local function render(dt)
 			silentVehicle = vehicleOf(char, hum)
 		end
 	end
+	silentCarSkip = false
+	if silentPart and silentVehicle then
+		local exposed = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
+		if exposed then
+			if exposed ~= silentPart then
+				silentPart = exposed
+				local p = exposed.Position
+				if CONFIG.Prediction > 0 then
+					local okV, v = pcall(function()
+						return exposed.AssemblyLinearVelocity
+					end)
+					if okV and typeof(v) == "Vector3" and v.Magnitude > 0.01 then
+						p = p + v * CONFIG.Prediction
+					end
+				end
+				silentPos = p
+			end
+		elseif not CONFIG.CarWallbang then
+			-- fully enclosed: no shot a legit player could land exists, so let the
+			-- game's own ray play out (it hits the shell) instead of wallbanging
+			silentPart = nil
+			silentPos = nil
+			silentChar = nil
+			silentHum = nil
+			silentVehicle = nil
+			silentCarSkip = true
+		end
+	end
 	silentScreen = nil
 	if CONFIG.SilentAim and targetPos then
 		local sp = cam:WorldToViewportPoint(targetPos)
@@ -1340,6 +1621,7 @@ local function render(dt)
 		end
 	end
 	setMouseHook(CONFIG.SilentAim)
+	updateShotDebug(cam)
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
@@ -1917,11 +2199,17 @@ local function buildMenu()
 	addToggle("Sticky Lock", "Sticky")
 	addToggle("Snap Aim", "Snap")
 	addToggle("Silent Aim", "SilentAim")
+	addToggle("Car Wallbang", "CarWallbang")
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
+	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
+		if not on then
+			clearShotDebug()
+		end
+	end)
 	addBind("Aim Key", "AimButton")
 	addBind("Menu Key", "MenuKey")
 	addSlider("FOV", 20, 400, 5, "FOV", function(v)
@@ -2061,7 +2349,7 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced))
+	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -2500,10 +2788,27 @@ do
 		end
 
 		local namecallHook = function(self, ...)
-			if silentPos == nil or type(getnamecallmethod) ~= "function" then
+			if type(getnamecallmethod) ~= "function" then
 				return oldNamecall(self, ...)
 			end
 			local method = getnamecallmethod()
+			if silentPos == nil then
+				-- no silent target (or fully enclosed car): still trace real shots when debugging
+				if CONFIG.DebugShots and method == "Raycast" and self == Workspace and not internalRay then
+					local origin, dir, params = ...
+					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
+						if silentCarSkip then
+							silentSkipped = silentSkipped + 1
+						end
+						local res = oldNamecall(self, origin, dir, params)
+						if res then
+							recordShot(origin, res.Position, res.Instance)
+						end
+						return res
+					end
+				end
+				return oldNamecall(self, ...)
+			end
 
 			if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
 				local cam = Workspace.CurrentCamera
@@ -2533,11 +2838,18 @@ do
 								-- the redirected shot found nothing the game can use
 								-- (sky, no shell to pierce): hand its own shot back
 								-- untouched so the fire loop never wedges on a nil
-								return oldNamecall(self, origin, dir, params)
+								local own = oldNamecall(self, origin, dir, params)
+								if CONFIG.DebugShots and own then
+									recordShot(origin, own.Position, own.Instance)
+								end
+								return own
 							end
 							local inst = res.Instance
 							if inst and silentChar and inst:IsDescendantOf(silentChar) then
 								silentHits = silentHits + 1
+							end
+							if CONFIG.DebugShots then
+								recordShot(origin, res.Position, inst)
 							end
 							return res
 						end
@@ -2677,6 +2989,7 @@ unload = function()
 	getgenv().hsaim_loaded = nil
 
 	saveConfig()
+	clearShotDebug()
 	restoreHooks()
 
 	aiming = false
@@ -2875,4 +3188,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v45 loaded - aim, aim part with head chance, mouse aim, silent aim with layer-pierce vehicle pass-through + seated muzzle origins, quiet esp with per-frame square vertical side hp, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v50 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
