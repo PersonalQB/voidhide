@@ -1564,7 +1564,10 @@ local function render(dt)
 		or not UserInputService.MouseIconEnabled
 
 	local mouseDriven = false
-	if targetPos and CONFIG.MouseAim and gameOwnsCamera then
+	if targetPos and CONFIG.MouseAim then
+		-- mouse steering is safe with a free cursor: it only moves the pointer
+		-- (that is the cursor-follow behavior); the camera freeze came from
+		-- aimCamera writing Camera.CFrame while the game was not aiming
 		mouseDriven = steerMouse(smoothPos)
 	end
 
@@ -3255,4 +3258,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v53 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v54 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
