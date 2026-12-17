@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v55` debug-shot remote commit broadened)
+Last reviewed: 2026-12-17 (`v56` namecall hook is now side-effect free before forwarding)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v55`** (header `[hsaim] v55 loaded` print).
-- **GitHub `main` raw serves: `v55`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Local `hsaim.lua` version: `v56`** (header `[hsaim] v56 loaded` print).
+- **GitHub `main` raw serves: `v56`** — pushed and checked 2026-12-17 with a cache-buster.
 - **Loadstring is up to date with local code.**
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=55"))()`
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=56"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -137,6 +137,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **`SilentPierceDepth` caps at 6 layers**: an armoured car with more separate query-able layers than that still blocks the shot, and the game gets the last (car) hit instead of the player.
 - **Piercing is limited to parts of the target's car, the shooter's car, or a hit within 24 studs of the target**; anything else is returned untouched (no general wallbang).
 - **`__namecall` hook is always installed** (needed for `GetMouseLocation` spoof); if the executor restores metatable or game replaces it, silent aim silently stops working until reload.
+- **Never add an Instance `:` method call inside `namecallHook` (or its helpers) before `oldNamecall`** — it overwrites the thread namecall method the executor's `oldNamecall` reads and the game gets `argument #1 expects a string, but Vector3 was passed`. Use `safeCall(obj, name, ...)` there. `recordShot`/`vehicleOf`/`excludeVehicle`/`resolve` namecall freely only outside the hook (render or deferred).
 - **Not verified against a real game dump yet** — `hsdump` exists for exactly this; pending user dump.
 
 ### Config / lifecycle
@@ -184,6 +185,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — `argument #1 expects a string, but Vector3 was passed` spam with Silent Aim + Debug Shots fixed. Cause: any Instance namecall (`obj:FindFirstChild(...)`) executed inside our `__namecall` hook overwrites the thread's current namecall method that `oldNamecall` still reads; the forward then invoked the wrong method (e.g. `FindFirstChild`) with Vector3 args (traces at `pierce` 2796, fallback 2933, plain forward 2902 from `WheelSpin.step`). Fix: every helper the hook can reach before forwarding is now namecall-free via `safeCall(obj, name, ...)` (method fetched through the saved `__index`, called as a plain function): `nearShotOrigin`, `isShotRemote`, `paramsWith` (Clone), `pierce` (`IsDescendantOf` + new `vehicleFromHitSafe`), `fromCameraModule` (`string.find`), own-vehicle lookup moved to render (`refreshHookVehicle` → `hookOwnVehicle`), and `recordShot` deferred with `task.defer` after the FireServer forward. Also `visibleVehiclePart`'s own `Workspace:Raycast` now sets `internalRay` so the hook never redirects or counts our visibility probe (it was self-feeding `silentShots`/`silentHits` and triggering the error path). Version `v56`.
 - **2026-12-17** — Debug-shot remote commit fixed. v53's 0.15s window was too tight on mobile frames, so real shots missed the commit while silent aim worked. Now `SHOT_REMOTE_WINDOW = 0.5s`; the fire remote matches `Event`/`WeaponEvent`/child of `Remotes`, with a fallback for any no-arg `RemoteEvent` `FireServer` (probed `Remotes.Event` fires with no args), so unrelated arg-carrying remotes cannot spam lines. F8 dump adds `debugshots: pending= committed= remote=<last remote label>`. Version `v55`.
 - **2026-12-17** — Restored cursor-follow under a free cursor. v51 gated both `steerMouse` and `aimCamera` on `gameOwnsCamera`, which disabled mouse steering whenever the cursor was free/visible (the user's cursor mode), so the pointer no longer moved to the target. `steerMouse` now runs again regardless of cursor lock (it only injects mouse deltas and is safe); `aimCamera`/`PreRender` stay gated on `gameOwnsCamera` + `cameraOwned`, which is what actually froze the camera. Version `v54`.
 - **2026-12-17** — Debug shots no longer record ambient raycasts. Every shot-like `Workspace:Raycast` used to draw a line immediately, so the game's own continuous target/aim rays spammed lines that never expired (looked stuck and showed damage on a player who was never shot). Now a shot-like ray is buffered in `pendingShot` and only committed by `recordShot` when the game's fire remote (`FireServer`/`InvokeServer` on `Event`/`WeaponEvent` or a child of `Remotes`, probed as `Remotes.Event`) fires within `SHOT_REMOTE_WINDOW = 0.15s`. Toggling Debug Shots off clears the buffer. Version `v53`.

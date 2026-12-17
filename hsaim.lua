@@ -891,6 +891,8 @@ local silentHits = 0
 local silentPierced = 0
 local silentSkipped = 0
 local silentCarSkip = false
+local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
+local refreshHookVehicle = function() end
 local setMouseHook = function() end -- installed later, no-op until then
 
 -- Exposed-part pick for vehicle targets. Piercing the car shell for every
@@ -945,9 +947,12 @@ local function visibleVehiclePart(char, vehicle, cam, preferred)
 		if okP and typeof(pos) == "Vector3" then
 			local delta = pos - origin
 			if delta.Magnitude >= 0.5 then
+				-- our own visibility probe: the silent-aim hook must never redirect it
+				internalRay = true
 				local okR, hit = pcall(function()
 					return Workspace:Raycast(origin, delta, rp)
 				end)
+				internalRay = false
 				if okR and hit and hit.Instance and hit.Instance:IsDescendantOf(char) then
 					vehicleVisPart = p
 					return p
@@ -1609,6 +1614,8 @@ local function render(dt)
 		end
 	end
 	silentCarSkip = false
+	-- memoised 0.5s; done here so the namecall hook never has to look it up
+	hookOwnVehicle = refreshHookVehicle()
 	if silentPart and silentVehicle then
 		local exposed = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
 		if exposed then
@@ -2624,6 +2631,54 @@ do
 		local savedIndex = mt and mt.__index or nil
 		local mouse = LocalPlayer:GetMouse()
 
+		-- Every Instance method call (`obj:FindFirstChild(...)`) is a namecall,
+		-- and a namecall made inside our hook overwrites the thread's current
+		-- namecall method that oldNamecall still reads. The next oldNamecall then
+		-- fires the wrong method (`argument #1 expects a string, but Vector3 was
+		-- passed`). Anything the hook runs before forwarding must therefore fetch
+		-- methods through the saved __index and call them as plain functions.
+		local function safeCall(obj, name, ...)
+			if obj == nil or savedIndex == nil then
+				return nil
+			end
+			local okK, fn = pcall(savedIndex, obj, name)
+			if not okK or type(fn) ~= "function" then
+				return nil
+			end
+			local okC, res = pcall(fn, obj, ...)
+			if not okC then
+				return nil
+			end
+			return res
+		end
+
+		-- namecall-free twin of vehicleFromHit for use inside pierce
+		local function vehicleFromHitSafe(hitInst, char, hum)
+			if not hitInst or not hum then
+				return nil
+			end
+			local candidates = {}
+			local model = safeCall(hitInst, "FindFirstAncestorOfClass", "Model")
+			if model and model ~= char and model ~= Workspace then
+				table.insert(candidates, model)
+			end
+			local p = hitInst.Parent
+			if p and p ~= Workspace and p ~= model and p ~= char then
+				table.insert(candidates, p)
+			end
+			for _, node in ipairs(candidates) do
+				local desc = safeCall(node, "GetDescendants")
+				if type(desc) == "table" then
+					for _, d in ipairs(desc) do
+						if safeCall(d, "IsA", "Seat") and d.Occupant == hum then
+							return safeCall(d, "FindFirstAncestorOfClass", "Model") or d.Parent or node
+						end
+					end
+				end
+			end
+			return nil
+		end
+
 		local function rayTo()
 			local cam = Workspace.CurrentCamera
 			if not cam then
@@ -2654,11 +2709,11 @@ do
 			if not ch then
 				return false
 			end
-			local root = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+			local root = safeCall(ch, "FindFirstChild", "HumanoidRootPart") or ch.PrimaryPart
 			if root and (origin - root.Position).Magnitude <= tol then
 				return true
 			end
-			local hum = ch:FindFirstChildOfClass("Humanoid")
+			local hum = safeCall(ch, "FindFirstChildOfClass", "Humanoid")
 			local seat = hum and hum.SeatPart
 			if seat and (origin - seat.Position).Magnitude <= tol then
 				return true
@@ -2692,7 +2747,7 @@ do
 			for level = 2, 7 do
 				local ok, src = pcall(debug.info, level, "s")
 				if ok and type(src) == "string" then
-					if src:find("CameraModule", 1, true) or src:find("ZoomController", 1, true) then
+					if string.find(src, "CameraModule", 1, true) or string.find(src, "ZoomController", 1, true) then
 						return true
 					end
 				end
@@ -2720,10 +2775,8 @@ do
 			if not params or #extra == 0 then
 				return params
 			end
-			local okClone, copy = pcall(function()
-				return params:Clone()
-			end)
-			if not okClone or not copy then
+			local copy = safeCall(params, "Clone")
+			if not copy then
 				return nil
 			end
 			local okType, ft = pcall(function()
@@ -2776,6 +2829,9 @@ do
 			ownVehicleCache = ch and vehicleOf(ch, hum) or nil
 			return ownVehicleCache
 		end
+		-- render calls this once a frame; the hook only reads hookOwnVehicle so it
+		-- never runs vehicleOf / FindFirstChildOfClass inside a namecall
+		refreshHookVehicle = ownVehicle
 
 		-- A seated target sits behind the car shell, so the redirected ray lands
 		-- on the door instead of the player. v29 solved that by excluding the
@@ -2805,20 +2861,21 @@ do
 				if not inst then
 					return res
 				end
-				if char and inst:IsDescendantOf(char) then
+				-- namecall-free checks: the next loop iteration calls oldNamecall
+				if char and safeCall(inst, "IsDescendantOf", char) then
 					return res -- that is the target, shot lands
 				end
 				local blocker = nil
-				if vehicle and inst:IsDescendantOf(vehicle) then
+				if vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
 					blocker = inst
-				elseif myVehicle and inst:IsDescendantOf(myVehicle) then
+				elseif myVehicle and safeCall(inst, "IsDescendantOf", myVehicle) then
 					blocker = inst -- own car shell must not eat the shot
 				elseif char and hum and not vehicle and res.Position and silentPos
 					and (res.Position - silentPos).Magnitude <= 24 then
 					-- only worth a descendant sweep when the hit is right next to
 					-- the target (a car shell), not on some distant wall
-					local okV, v = pcall(vehicleFromHit, inst, char, hum)
-					if okV and v then
+					local v = vehicleFromHitSafe(inst, char, hum)
+					if v then
 						learnedVehicle[char] = v
 						vehicle = v
 						blocker = inst
@@ -2860,7 +2917,7 @@ do
 				if p ~= nil and p.Name == "Remotes" then
 					return true
 				end
-				return argc == 0 and obj:IsA("RemoteEvent")
+				return argc == 0 and safeCall(obj, "IsA", "RemoteEvent") == true
 			end)
 			return ok and yes
 		end
@@ -2879,7 +2936,11 @@ do
 					pendingShot = nil
 					if os.clock() - p.at <= SHOT_REMOTE_WINDOW then
 						shotDebugCommitted = shotDebugCommitted + 1
-						pcall(recordShot, p.origin, p.hitPos, p.inst)
+						-- deferred: recordShot does Instance namecalls and would
+						-- clobber the method oldNamecall needs for this FireServer
+						task.defer(function()
+							pcall(recordShot, p.origin, p.hitPos, p.inst)
+						end)
 					end
 				end
 			end
@@ -2925,7 +2986,7 @@ do
 						if nd.Magnitude > 0.01 then
 							silentShots = silentShots + 1
 							local vehicle = silentVehicle or (silentChar and learnedVehicle[silentChar]) or nil
-							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, ownVehicle())
+							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, hookOwnVehicle)
 							if res == nil then
 								-- the redirected shot found nothing the game can use
 								-- (sky, no shell to pierce): hand its own shot back
@@ -2937,7 +2998,7 @@ do
 								return own
 							end
 							local inst = res.Instance
-							if inst and silentChar and inst:IsDescendantOf(silentChar) then
+							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
 							end
 							if CONFIG.DebugShots then
@@ -3282,4 +3343,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v55 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v56 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
