@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v54` mouse steering restored with free cursor)
+Last reviewed: 2026-12-17 (`v55` debug-shot remote commit broadened)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v54`** (header `[hsaim] v54 loaded` print).
-- **GitHub `main` raw serves: `v54`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Local `hsaim.lua` version: `v55`** (header `[hsaim] v55 loaded` print).
+- **GitHub `main` raw serves: `v55`** — pushed and checked 2026-12-17 with a cache-buster.
 - **Loadstring is up to date with local code.**
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=54"))()`
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=55"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -184,6 +184,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Debug-shot remote commit fixed. v53's 0.15s window was too tight on mobile frames, so real shots missed the commit while silent aim worked. Now `SHOT_REMOTE_WINDOW = 0.5s`; the fire remote matches `Event`/`WeaponEvent`/child of `Remotes`, with a fallback for any no-arg `RemoteEvent` `FireServer` (probed `Remotes.Event` fires with no args), so unrelated arg-carrying remotes cannot spam lines. F8 dump adds `debugshots: pending= committed= remote=<last remote label>`. Version `v55`.
 - **2026-12-17** — Restored cursor-follow under a free cursor. v51 gated both `steerMouse` and `aimCamera` on `gameOwnsCamera`, which disabled mouse steering whenever the cursor was free/visible (the user's cursor mode), so the pointer no longer moved to the target. `steerMouse` now runs again regardless of cursor lock (it only injects mouse deltas and is safe); `aimCamera`/`PreRender` stay gated on `gameOwnsCamera` + `cameraOwned`, which is what actually froze the camera. Version `v54`.
 - **2026-12-17** — Debug shots no longer record ambient raycasts. Every shot-like `Workspace:Raycast` used to draw a line immediately, so the game's own continuous target/aim rays spammed lines that never expired (looked stuck and showed damage on a player who was never shot). Now a shot-like ray is buffered in `pendingShot` and only committed by `recordShot` when the game's fire remote (`FireServer`/`InvokeServer` on `Event`/`WeaponEvent` or a child of `Remotes`, probed as `Remotes.Event`) fires within `SHOT_REMOTE_WINDOW = 0.15s`. Toggling Debug Shots off clears the buffer. Version `v53`.
 - **2026-12-17** — Skip camera-module namecalls. The game's `PlayerModule.CameraModule.ZoomController.Popper` calls `Camera:ViewportPointToRay` / `Workspace:Raycast` every frame for zoom collision; the hook was spoofing/redirecting those, so the camera got bogus hits and froze in third person (console spammed `argument #1 expects a string, but Vector3 was passed` / `Unable to cast Vector3 to bool` from `queryPoint` line 275). Added `fromCameraModule()` (pcall'd `debug.info(level,"s")` walk for `CameraModule` / `ZoomController`); any such call goes straight to `oldNamecall(self, ...)` untouched by ScreenPointToRay/ViewportPointToRay/GetMouseLocation/FindPartOnRay*/Raycast spoofing and by debug-shot tracing. Also debug-shot Raycast forwarding now uses exact `oldNamecall(self, ...)` varargs instead of rebuilding `origin, dir, params`. Version `v52`.

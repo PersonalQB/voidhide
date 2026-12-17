@@ -354,11 +354,13 @@ end
 -- a Humanoid, tracks HP so the damage the game actually applied is shown.
 local SHOT_DEBUG_LIFE = 1.5 -- seconds a line stays on screen
 local SHOT_DEBUG_MAX = 8
-local SHOT_REMOTE_WINDOW = 0.15 -- a shot ray must be followed by the fire remote within this
+local SHOT_REMOTE_WINDOW = 0.5 -- a shot ray must be followed by the fire remote within this
 local shotDebug = {}
 -- last shot-like Raycast, committed to a debug line only when the game actually
--- fires its shot remote afterwards (ambient aim/camera/wall rays never do)
+-- fires a remote afterwards (ambient aim/camera/wall rays never do)
 local pendingShot = nil
+local lastFireRemoteName = "none"
+local shotDebugCommitted = 0
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -2373,6 +2375,7 @@ local function collectDump()
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
 	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
+	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " remote=", tostring(lastFireRemoteName))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -2830,7 +2833,21 @@ do
 			return last
 		end
 
-		local function isShotRemote(obj)
+		local function remoteLabel(obj)
+			if not obj then
+				return "?"
+			end
+			local ok, label = pcall(function()
+				local p = obj.Parent
+				return (p and (p.Name .. ".") or "") .. tostring(obj.Name)
+			end)
+			return ok and label or "?"
+		end
+
+		-- The probed fire remote is Remotes.Event fired with no args. Accept the
+		-- known names, or a no-arg RemoteEvent fire as fallback so a renamed
+		-- remote still traces while unrelated arg-carrying remotes do not.
+		local function isShotRemote(obj, argc)
 			if not obj then
 				return false
 			end
@@ -2840,7 +2857,10 @@ do
 					return true
 				end
 				local p = obj.Parent
-				return p ~= nil and p.Name == "Remotes"
+				if p ~= nil and p.Name == "Remotes" then
+					return true
+				end
+				return argc == 0 and obj:IsA("RemoteEvent")
 			end)
 			return ok and yes
 		end
@@ -2851,12 +2871,16 @@ do
 			end
 			local method = getnamecallmethod()
 			local cameraCall = fromCameraModule()
-			-- commit the buffered shot only when the fire remote actually fires
-			if pendingShot and (method == "FireServer" or method == "InvokeServer") and isShotRemote(self) then
-				local p = pendingShot
-				pendingShot = nil
-				if os.clock() - p.at <= SHOT_REMOTE_WINDOW then
-					pcall(recordShot, p.origin, p.hitPos, p.inst)
+			-- commit the buffered shot when the local fire remote fires shortly after
+			if method == "FireServer" or method == "InvokeServer" then
+				lastFireRemoteName = remoteLabel(self)
+				if pendingShot and isShotRemote(self, select("#", ...)) then
+					local p = pendingShot
+					pendingShot = nil
+					if os.clock() - p.at <= SHOT_REMOTE_WINDOW then
+						shotDebugCommitted = shotDebugCommitted + 1
+						pcall(recordShot, p.origin, p.hitPos, p.inst)
+					end
 				end
 			end
 			if silentPos == nil then
@@ -3258,4 +3282,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v54 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v55 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
