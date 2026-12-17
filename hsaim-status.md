@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v56` namecall hook is now side-effect free before forwarding)
+Last reviewed: 2026-12-17 (`v57` seated-shooter silent aim: own-car pierce budget + vehicle-box shot origin gate)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v56`** (header `[hsaim] v56 loaded` print).
-- **GitHub `main` raw serves: `v56`** — pushed and checked 2026-12-17 with a cache-buster.
+- **Local `hsaim.lua` version: `v57`** (header `[hsaim] v57 loaded` print).
+- **GitHub `main` raw serves: `v57`** — pushed and checked 2026-12-17 with a cache-buster.
 - **Loadstring is up to date with local code.**
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=56"))()`
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=57"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -20,19 +20,16 @@ Last reviewed: 2026-12-17 (`v56` namecall hook is now side-effect free before fo
 
 ## Current task (open)
 
-**Live-verify the v46 car-shot change (anticheat flags on vehicle targets).**
+**Live-verify the v57 seated-shooter silent aim fix.**
 
-Reported (2026-12-16): shooting a player seated in a car got flagged far more often than shooting a ground player. Root cause: v34 made every car shot pierce the car shell client-side so the redirected ray could reach the occupant. Ground shots are a straight line the server can reproduce; through-car hits are a wallbang to server-side hit validation.
+Reported (2026-12-17): silent aim still failed while the shooter was seated in a vehicle. Two gaps found in the v34 path:
 
-v46 changes:
+1. **Own-car shell starving the pierce depth.** `pierce` shared one `SilentPierceDepth` (default 3) budget between the shooter's own car and the target's car. A third-person camera outside the car fires a ray through the shooter's own roof/window first, so 2–3 own-car layers left nothing for the target and the redirect died on the car. Fix: own-vehicle parts now consume a separate budget `SilentPierceDepth + OWN_PIERCE_BONUS` (bonus 3, so 6 with defaults). Target vehicle keeps its own `SilentPierceDepth`. Still bounded (`depth + ownDepth` steps), and when a budget is exhausted the blocker hit is returned (never nil), same fallback as before. Standing shooters have `myVehicle == nil`, so the loop is identical to v56 (ground path unchanged).
+2. **Seated shot origin gate.** `looksLikeShot`/`nearShotOrigin` accepted origins within `SilentRayMaxOrigin` of the camera, local root or `SeatPart`. A vehicle muzzle part further than that from all three was dropped before the redirect. Fix: while actually seated (`Humanoid.SeatPart` non-nil) and `hookOwnVehicle` is known, an origin inside the own vehicle's bounding box (`GetExtentsSize`/`GetPivot` via `safeCall`, no namecall in the hook) is accepted. Gated on seated so walking/movement rays gain no new path.
 
-1. `visibleVehiclePart` runs when the silent target has a vehicle: tests the chosen part then Head / torso / HRP (0.1s cache, own char + own vehicle excluded) with a camera ray. If a body part is exposed, silent aim uses that part, so the shot has a clear line and needs zero piercing.
-2. If no part is exposed (fully enclosed car), the silent redirect is skipped for that target (`silentCarSkip`) and the game's own ray plays out on the shell. New persisted toggle `CarWallbang` (default **false**) restores the old v34 pierce path when ON.
-3. F8 `silent:` line now includes `skipped=` (shot-like rays passed through while the car target was fully enclosed).
+Verify live: sit in a car, shoot a ground player with Silent Aim on — expect the hit to land (F8 `hits=` up, `pierced=` counting the own-car layers), not the car. Repeat with a seated target. Check walking/shooting on foot still behaves as v56 (no extra movement redirection, no stuck camera).
 
-Verify: shoot a seated driver with an exposed head/torso — expect `hits=` up, `pierced=` 0; shoot a fully enclosed driver with `Car Wallbang` OFF — expect `skipped=` up and no hit; turn `Car Wallbang` ON and repeat for the old behavior.
-
-Prior open item still pending: live-verify the v34 vehicle fix details (second shot fires, seated shooter); `v35`–`v45` were ESP-only, v46 is the first silent-aim change since v34.
+Prior open item still pending: live-verify the v46 car-target exposed-part path and the v53/v55 debug-shot commit details.
 
 ---
 
@@ -107,7 +104,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 - **Debug info**: `F8` dump panel includes hook status, cursor API, mouse state, camera, silent state, config, file existence/size/cache count/verified.
 - **Silent aim no longer fights the game's movement controller.** Hoodside raycasts ~25k times per session (ground/step probes pointing almost straight down); `looksLikeShot` (direction magnitude ≥1, `|unit.Y| < 0.9`, origin within 12 studs of camera) keeps those out of the spoofer. Screen-ray spoofing is also limited to points within 160px of viewport center, since the game uses corner `ViewportPointToRay` calls for UI occlusion.
 - **Car shots no longer wallbang by default (v46)**: when a silent target is in a vehicle, `visibleVehiclePart` tests the chosen part then head/torso/root with a 0.1s-cached camera ray (own char + own vehicle excluded) and aims at the first exposed part, so the shot lands on a clear line the server can reproduce (`pierced=` stays 0). Fully enclosed targets get `silentCarSkip`: the game's own ray plays out on the shell, F8 shows `skipped=`. `CarWallbang` toggle (default OFF) restores the v34 pierce path for enclosed targets.
-- **In-car targets handled, without breaking the fire loop**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan near the hit), `silentChar` comes from `Player.Character` so car systems that parent the seated character under the car model no longer confuse it, and the redirected shot *pierces one part at a time* (≤ `SilentPierceDepth` layers) instead of deleting the whole vehicle from the game's raycast. The shooter's own car is pierceable too. If the redirect returns nothing the game's own shot is handed back untouched, so the weapon can never wedge on a `nil` hit. F8 dump shows `silent: vehicle= char= shots= hits= pierced= skipped=`.
+- **In-car targets handled, without breaking the fire loop**: `vehicleOf` finds the seat/car via `Humanoid.SeatPart` (fallback: seat occupant scan near the hit), `silentChar` comes from `Player.Character` so car systems that parent the seated character under the car model no longer confuse it, and the redirected shot *pierces one part at a time* (≤ `SilentPierceDepth` layers) instead of deleting the whole vehicle from the game's raycast. The shooter's own car is pierceable with its own budget (`SilentPierceDepth + 3`, v57), so a third-person shot through the shooter's own roof/window cannot starve the target's depth; a seated shot origin anywhere inside the own vehicle's box passes the shot gate (v57, gated on `SeatPart`). If the redirect returns nothing the game's own shot is handed back untouched, so the weapon can never wedge on a `nil` hit. F8 dump shows `silent: vehicle= char= shots= hits= pierced= skipped=`.
 - **Loadstring reruns replace the old instance**: if `getgenv().hsaim_loaded` is set, the new script calls the previous `hsaim_unload()` instead of silently returning, so updated menu/ESP code actually appears without rejoining.
 - **ESP is no-backdrop and readable**: `Highlight` chams with 84% fill transparency. Name plate (120×18) and health widget (40×bodyH+14) are two independent BillboardGuis; the health bar sits upright with square corners on the left side of the body and its height equals the player's projected body height (top-to-bottom) at any range; bar width (2–5px) and HP text size (7–11) taper with projected height so far targets do not get a chunky bar; the HP number sits below the bar. Bar color is a bright green→yellow→red ramp with a black outline; chams keep the muted mint→amber→coral ramp.
 - **`GetMouseLocation` spoof is off by default** (`SpoofMouseLocation = false`): the probe showed the game reads it ~5.7k times for UI, and the shot path does not need it. This stops the aim from eating the game's 1/2/3 weapon keys.
@@ -130,7 +127,8 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 
 ### Silent aim
 - **Shot path confirmed client-side** (Hoodside: `workspace:Raycast` from camera, no-arg `Remotes.Event` afterwards). Silent aim can work; it cannot help games that validate server-side.
-- **Ray gate is heuristic** (`|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` of the camera / local root / own seat). A shot fired from far off all three, or a ray that happens to be near-vertical, is not redirected. Tune `SilentRayMaxOrigin` (4–40, persisted) if shots stop registering.
+- **Ray gate is heuristic** (`|unit.Y| < 0.9`, origin within `SilentRayMaxOrigin` of the camera / local root / own seat; v57 also accepts any origin inside the own vehicle box while seated on a `SeatPart`). A shot fired from far off those, or a ray that happens to be near-vertical, is not redirected. Tune `SilentRayMaxOrigin` (4–40, persisted) if shots stop registering.
+- **Own-car pierce budget is `SilentPierceDepth + 3` (6 at defaults)**; an own vehicle with more separate shell layers than that still blocks the seated shot and the blocker hit is returned. The vehicle-box origin gate needs `Humanoid.SeatPart` — custom cars that never seat the Humanoid get piercing via the parent scan but not the box gate.
 - **Vehicle piercing relies on `SeatPart` / a `Seat` occupant in the hit's model.** Custom car systems that neither seat the Humanoid nor expose a seat are not detected; F8 `silent: vehicle=none` while shooting a driver means the game uses such a system (needs a probe/dump of the car model hierarchy). If the game's `RaycastParams.FilterType` is `Include`, the params cannot be extended, so nothing gets pierced.
 - **Visible-part check is camera-ray based (v46)**: it only accepts a part if `Workspace:Raycast(cameraPos → partPos)` hits the target char first under `rayParams` (respects `CanCollide`; glass/non-collidable parts don't block). If the game uses its own weapon filter or a muzzle origin far from the camera, an exposed part could still be judged enclosed; `CarWallbang` is the escape hatch. The 0.1s cache can keep a blocked part for up to 0.1s after cover changes.
 - **Car shots in exposed-part mode cannot hit an enclosed target at all** while `CarWallbang` is OFF; that is deliberate (server-reproducible hits only), not a bug.
@@ -162,10 +160,9 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 ## Priority backlog (next tasks)
 
 ### Immediate
-1. **Live test the v47 debug overlay**: toggle `Debug Shots (ray+dmg)`, fire at a ground player (green line, `dmg` reflects real health drop) and at a car/shell (orange line on car part, `(no dmg)`), confirm lines bound at 8 and clear on unload.
-1. **Live test the v46 car path**: shoot a seated driver with an exposed part (`hits=` up, `pierced=` 0, no flag), shoot a fully enclosed driver with `Car Wallbang` OFF (`skipped=` up, shell hit, no flag), then turn `Car Wallbang` ON to confirm old behavior returns if needed. Also confirm v34 leftovers still hold: seated shooter works, second shot fires.
-2. **Live test the v34 seated/car path**: shoot a seated driver twice in a row (second shot must actually fire), then sit in a car and shoot another seated player. F8 `silent:` line should show `hits=` climbing and `pierced=` of 1–3 per car shot. If the weapon still locks after one shot, raise `SilentPierceDepth` (persisted config key, 1–6) and capture the F8 dump.
-3. **Confirm movement is unaffected** with silent aim on (stairs, slopes, ledges) after the widened origin gate (`HumanoidRootPart` / `SeatPart` accepted).
+1. **Live test the v57 seated-shooter path**: sit in a car and shoot a ground player with Silent Aim on — expect a hit (`hits=` up, `pierced=` counting the own-car layers), not the car. Repeat with a seated target, and confirm on-foot shooting/movement is unchanged from v56.
+2. **Live test the v47 debug overlay**: toggle `Debug Shots (ray+dmg)`, fire at a ground player (green line, `dmg` reflects real health drop) and at a car/shell (orange line on car part, `(no dmg)`), confirm lines bound at 8 and clear on unload.
+3. **Live test the v46 car path**: shoot a seated driver with an exposed part (`hits=` up, `pierced=` 0, no flag), shoot a fully enclosed driver with `Car Wallbang` OFF (`skipped=` up, shell hit, no flag), then turn `Car Wallbang` ON to confirm old behavior returns if needed.
 4. **Verify config persistence on user's mobile executor** (`config file:` line in F8 dump after a change + reload). If file write is dead, config is memory-only and a clipboard export/import is needed.
 5. **Confirm target-pick fix** in live game: `Distance` + Sticky ON, closer player entering ring should take lock within ~1 frame.
 6. **ESP pass after live look**: check name/bar alignment at distance and in cars, decide whether to add a distance cull, `StudsOffsetWorldSpace`, or a scale option.
@@ -185,6 +182,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Seated-shooter silent aim fixed. (a) `pierce` now gives the shooter's own vehicle a separate layer budget (`SilentPierceDepth + OWN_PIERCE_BONUS`, bonus 3) so own-car roof/window parts hit first by a third-person shot no longer exhaust the target vehicle's `SilentPierceDepth` and kill the redirect on the car; own parts are checked before target-vehicle parts. Bounded (`depth + ownDepth` steps); when any budget runs out the blocker hit is returned (never nil), same as v56. Standing shots (`myVehicle == nil`) keep the old loop exactly. (b) `nearShotOrigin` also accepts a seated (`Humanoid.SeatPart` non-nil) shot origin anywhere inside the own vehicle's bounding box (`GetExtentsSize`/`GetPivot` via `safeCall`, no namecall in the hook), covering vehicle muzzle parts farther than `SilentRayMaxOrigin` from camera/root/seat. Hook path stays namecall-free; syntax parsed with luaparser. Version `v57`.
 - **2026-12-17** — `argument #1 expects a string, but Vector3 was passed` spam with Silent Aim + Debug Shots fixed. Cause: any Instance namecall (`obj:FindFirstChild(...)`) executed inside our `__namecall` hook overwrites the thread's current namecall method that `oldNamecall` still reads; the forward then invoked the wrong method (e.g. `FindFirstChild`) with Vector3 args (traces at `pierce` 2796, fallback 2933, plain forward 2902 from `WheelSpin.step`). Fix: every helper the hook can reach before forwarding is now namecall-free via `safeCall(obj, name, ...)` (method fetched through the saved `__index`, called as a plain function): `nearShotOrigin`, `isShotRemote`, `paramsWith` (Clone), `pierce` (`IsDescendantOf` + new `vehicleFromHitSafe`), `fromCameraModule` (`string.find`), own-vehicle lookup moved to render (`refreshHookVehicle` → `hookOwnVehicle`), and `recordShot` deferred with `task.defer` after the FireServer forward. Also `visibleVehiclePart`'s own `Workspace:Raycast` now sets `internalRay` so the hook never redirects or counts our visibility probe (it was self-feeding `silentShots`/`silentHits` and triggering the error path). Version `v56`.
 - **2026-12-17** — Debug-shot remote commit fixed. v53's 0.15s window was too tight on mobile frames, so real shots missed the commit while silent aim worked. Now `SHOT_REMOTE_WINDOW = 0.5s`; the fire remote matches `Event`/`WeaponEvent`/child of `Remotes`, with a fallback for any no-arg `RemoteEvent` `FireServer` (probed `Remotes.Event` fires with no args), so unrelated arg-carrying remotes cannot spam lines. F8 dump adds `debugshots: pending= committed= remote=<last remote label>`. Version `v55`.
 - **2026-12-17** — Restored cursor-follow under a free cursor. v51 gated both `steerMouse` and `aimCamera` on `gameOwnsCamera`, which disabled mouse steering whenever the cursor was free/visible (the user's cursor mode), so the pointer no longer moved to the target. `steerMouse` now runs again regardless of cursor lock (it only injects mouse deltas and is safe); `aimCamera`/`PreRender` stay gated on `gameOwnsCamera` + `cameraOwned`, which is what actually froze the camera. Version `v54`.

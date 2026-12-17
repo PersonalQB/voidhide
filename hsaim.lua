@@ -2718,6 +2718,20 @@ do
 			if seat and (origin - seat.Position).Magnitude <= tol then
 				return true
 			end
+			-- seated shooters: the game can cast from a vehicle muzzle part that
+			-- sits far from the camera, root and seat. Accept any origin inside
+			-- the own vehicle's box so the seated shot still reaches the hook.
+			-- Gated on actually being in a seat, so no walking ray gains this path.
+			if hookOwnVehicle and seat then
+				local size = safeCall(hookOwnVehicle, "GetExtentsSize")
+				local pivot = safeCall(hookOwnVehicle, "GetPivot")
+				if typeof(size) == "Vector3" and typeof(pivot) == "CFrame" then
+					local radius = size.Magnitude * 0.5 + tol
+					if (origin - pivot.Position).Magnitude <= radius then
+						return true
+					end
+				end
+			end
 			return false
 		end
 
@@ -2840,11 +2854,20 @@ do
 		-- loop stopped resetting, and the weapon refused to shoot again after
 		-- the first shot. Open one layer at a time instead - only the exact part
 		-- the shot is standing on - and always hand back a real result.
+		-- The shooter's own car shell can sit between a seated shooter and the
+		-- world (third-person camera outside the roof). It gets its own layer
+		-- budget so it cannot starve the target vehicle's depth and silently
+		-- drop the redirect on the first roof/window part.
+		local OWN_PIERCE_BONUS = 3
+
 		local function pierce(self, origin, dir, params, char, vehicle, hum, myVehicle)
 			local layers = {}
 			local last = nil
 			local depth = math.max(1, math.floor(CONFIG.SilentPierceDepth))
-			for _ = 1, depth do
+			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS) or 0
+			local targetUsed, ownUsed = 0, 0
+			local maxSteps = depth + ownDepth
+			for _ = 1, maxSteps do
 				local rp = paramsWith(params, layers)
 				if rp == nil and #layers > 0 then
 					return last -- cannot copy the params: keep what we got
@@ -2865,11 +2888,13 @@ do
 				if char and safeCall(inst, "IsDescendantOf", char) then
 					return res -- that is the target, shot lands
 				end
-				local blocker = nil
-				if vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
+				-- own car parts are tested first: a seated shooter's own shell
+				-- spends the extra budget, never the target vehicle's depth
+				local blocker, ownPart = nil, false
+				if myVehicle and safeCall(inst, "IsDescendantOf", myVehicle) then
+					blocker, ownPart = inst, true
+				elseif vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
 					blocker = inst
-				elseif myVehicle and safeCall(inst, "IsDescendantOf", myVehicle) then
-					blocker = inst -- own car shell must not eat the shot
 				elseif char and hum and not vehicle and res.Position and silentPos
 					and (res.Position - silentPos).Magnitude <= 24 then
 					-- only worth a descendant sweep when the hit is right next to
@@ -2883,6 +2908,17 @@ do
 				end
 				if not blocker then
 					return res -- real obstruction, not part of the target's car
+				end
+				if ownPart then
+					if ownUsed >= ownDepth then
+						return res
+					end
+					ownUsed = ownUsed + 1
+				else
+					if targetUsed >= depth then
+						return res
+					end
+					targetUsed = targetUsed + 1
 				end
 				layers[#layers + 1] = blocker
 				silentPierced = silentPierced + 1
@@ -3343,4 +3379,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v56 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v57 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
