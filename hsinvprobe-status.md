@@ -3,7 +3,7 @@
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=3"))()`
-Status: **v3** — auto-replaces an older loaded instance (v1/v2 used to no-op with `already loaded`, which is why the second report was still v1).
+Status: **pushed to `main` in `4827a24`** — raw verified serving v3 (28961 bytes, `[hsinvprobe] v3 loaded`). v3 auto-replaces an older loaded instance (v1/v2 used to no-op with `already loaded`, which is why the second report was still v1).
 
 ## What it is
 
