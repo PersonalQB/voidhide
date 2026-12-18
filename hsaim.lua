@@ -375,6 +375,11 @@ local shotCandidates = {}
 local shotMatchInfo = "none" -- last commitShotMatch result for the F8 panel
 local shotRecordInfo = "none" -- last recordShot result/error for the F8 panel
 local shotRecordMade = 0
+-- commitPending runs inside the game's __namecall thread, where task.defer
+-- inherits a restricted identity (Instance.new -> "lacking capability
+-- Plugin"). Queue the shot here and let the main render loop create the GUI
+-- lines; that thread runs with the executor's capability.
+local shotQueue = {}
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -476,18 +481,10 @@ local function commitPending(p)
 		end
 	end
 	shotDebugCommitted = shotDebugCommitted + 1
-	-- deferred: recordShot does Instance namecalls and would clobber the
-	-- method oldNamecall still needs for the call we are inside of
-	task.defer(function()
-		local ok, err = pcall(recordShot, p.origin, p.hitPos, p.inst)
-		if not ok then
-			shotRecordInfo = "err " .. tostring(err)
-		elseif CONFIG.DebugShots then
-			shotRecordInfo = string.format("made=%d live=%d", shotRecordMade, #shotDebug)
-		else
-			shotRecordInfo = "off"
-		end
-	end)
+	shotQueue[#shotQueue + 1] = p
+	while #shotQueue > SHOT_DEBUG_MAX do
+		table.remove(shotQueue, 1)
+	end
 end
 
 local function bufferShot(origin, dir, hitPos, inst)
@@ -556,7 +553,19 @@ local function updateShotDebug(cam)
 		if #shotDebug > 0 then
 			clearShotDebug()
 		end
+		if #shotQueue > 0 then
+			shotQueue = {}
+		end
 		return
+	end
+	while #shotQueue > 0 do
+		local p = table.remove(shotQueue, 1)
+		local ok, err = pcall(recordShot, p.origin, p.hitPos, p.inst)
+		if not ok then
+			shotRecordInfo = "err " .. tostring(err)
+		else
+			shotRecordInfo = string.format("made=%d live=%d", shotRecordMade, #shotDebug)
+		end
 	end
 	if #shotDebug == 0 then
 		return
@@ -2980,6 +2989,7 @@ local function buildMenu()
 			clearShotDebug()
 			pendingShot = nil
 			shotCandidates = {}
+			shotQueue = {}
 		end
 	end)
 	addBind("Aim Key", "AimButton")
@@ -4248,4 +4258,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v64 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v65 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
