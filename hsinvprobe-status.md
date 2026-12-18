@@ -3,7 +3,7 @@
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=1"))()`
-Status: **not pushed** — local only until the user says push.
+Status: **pushed to `main` in `62f0484`** — raw verified serving v1.
 
 ## What it is
 
