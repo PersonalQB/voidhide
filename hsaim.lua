@@ -386,28 +386,28 @@ local function clearShotDebug()
 		local e = shotDebug[i]
 		if e.line then
 			e.line:Destroy()
-		end
-		if e.label then
+		elseif e.label then
 			e.label:Destroy()
 		end
 		shotDebug[i] = nil
 	end
 end
 
+local SHOT_LINE_THICKNESS = 0.12 -- studs; thin 3D neon tracer
+
 local function recordShot(origin, hitPos, inst)
-	if not (CONFIG.DebugShots and drawGui and typeof(origin) == "Vector3" and typeof(hitPos) == "Vector3") then
+	if not (CONFIG.DebugShots and typeof(origin) == "Vector3" and typeof(hitPos) == "Vector3") then
 		return
 	end
-	-- cap the number of live lines so automatic fire on mobile cannot keep climbing
+	local dist = (hitPos - origin).Magnitude
+	if dist < 0.05 then
+		return
+	end
+	-- cap the number of live tracers so automatic fire on mobile cannot keep climbing
 	while #shotDebug >= SHOT_DEBUG_MAX do
 		local old = table.remove(shotDebug, 1)
-		if old then
-			if old.line then
-				old.line:Destroy()
-			end
-			if old.label then
-				old.label:Destroy()
-			end
+		if old and old.line then
+			old.line:Destroy()
 		end
 	end
 	local hum, hp0, name = nil, nil, "?"
@@ -435,31 +435,50 @@ local function recordShot(origin, hitPos, inst)
 		end
 	end
 	local isCharHit = hum ~= nil and hp0 ~= nil
-	local line = Instance.new("Frame")
-	line.Name = "ShotRay"
-	line.AnchorPoint = Vector2.new(0, 0.5)
-	line.Size = UDim2.fromOffset(1, 2)
-	line.BackgroundColor3 = isCharHit and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 180, 70)
-	line.BackgroundTransparency = 0.15
-	line.BorderSizePixel = 0
-	line.ZIndex = 2
-	line.Visible = false
-	line.Parent = drawGui
+	local color = isCharHit and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 180, 70)
+	-- simple 3D tracer: an anchored, non-queryable neon part from origin to
+	-- hitPos. CanQuery=false keeps the game's own raycasts from hitting it.
+	local part = Instance.new("Part")
+	part.Name = "ShotRay"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Massless = true
+	part.Material = Enum.Material.Neon
+	part.Color = color
+	part.Transparency = 0.15
+	part.Size = Vector3.new(SHOT_LINE_THICKNESS, SHOT_LINE_THICKNESS, dist)
+	part.CFrame = CFrame.lookAt(origin + (hitPos - origin) * 0.5, hitPos)
+	part.Parent = workspace
+
+	local tip = Instance.new("Attachment")
+	tip.Name = "Tip"
+	tip.Position = Vector3.new(0, 0, dist * 0.5)
+	tip.Parent = part
+
+	local bill = Instance.new("BillboardGui")
+	bill.Name = "ShotDmg"
+	bill.Adornee = tip
+	bill.Size = UDim2.fromOffset(280, 32)
+	bill.MaxDistance = 800
+	bill.AlwaysOnTop = true
+	bill.LightInfluence = 0
+	bill.Parent = part
+
 	local label = Instance.new("TextLabel")
-	label.Name = "ShotDmg"
-	label.AnchorPoint = Vector2.new(0, 0.5)
-	label.Size = UDim2.fromOffset(360, 18)
+	label.Name = "Label"
+	label.Size = UDim2.fromScale(1, 1)
 	label.BackgroundTransparency = 1
 	label.Font = Enum.Font.Code
-	label.TextSize = 12
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.TextColor3 = line.BackgroundColor3
-	label.TextStrokeTransparency = 0.25
+	label.TextSize = 13
+	label.TextColor3 = color
+	label.TextStrokeTransparency = 0.2
 	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	label.ZIndex = 2
 	label.Text = name
-	label.Visible = false
-	label.Parent = drawGui
+	label.Parent = bill
+
 	shotRecordMade = shotRecordMade + 1
 	shotDebug[#shotDebug + 1] = {
 		origin = origin,
@@ -468,7 +487,7 @@ local function recordShot(origin, hitPos, inst)
 		hum = hum,
 		hp0 = hp0,
 		born = os.clock(),
-		line = line,
+		line = part,
 		label = label,
 	}
 end
@@ -571,43 +590,23 @@ local function updateShotDebug(cam)
 		return
 	end
 	local now = os.clock()
-	local vp = cam.ViewportSize
 	for i = #shotDebug, 1, -1 do
 		local e = shotDebug[i]
 		local age = now - e.born
 		if age >= SHOT_DEBUG_LIFE then
-			e.line:Destroy()
-			e.label:Destroy()
+			if e.line then
+				e.line:Destroy()
+			end
 			table.remove(shotDebug, i)
 		else
 			local fade = 1 - age / SHOT_DEBUG_LIFE
-			local okO, so = pcall(function()
-				return cam:WorldToViewportPoint(e.origin)
-			end)
-			local okH, sh = pcall(function()
-				return cam:WorldToViewportPoint(e.hitPos)
-			end)
-			if okO and okH then
-				-- camera position projects with z ~= 0; fall back to screen center
-				local ax, ay = so.X, so.Y
-				if so.Z <= 0 then
-					ax, ay = vp.X * 0.5, vp.Y * 0.5
-				end
-				local bx, by = sh.X, sh.Y
-				local dx, dy = bx - ax, by - ay
-				local len = math.sqrt(dx * dx + dy * dy)
-				local line = e.line
-				line.Visible = sh.Z > 0
-				if sh.Z > 0 then
-					line.Position = UDim2.fromOffset(ax, ay)
-					line.Size = UDim2.fromOffset(math.max(len, 1), 2)
-					line.Rotation = math.deg(math.atan2(dy, dx))
-					line.BackgroundTransparency = 1 - 0.85 * fade
-				end
-				local label = e.label
-				label.Visible = sh.Z > 0
-				label.Position = UDim2.fromOffset(bx + 10, by)
-				label.TextTransparency = math.clamp(1 - fade * 1.1, 0, 1)
+			local part = e.line
+			local label = e.label
+			if part and part.Parent then
+				part.Transparency = math.clamp(1 - 0.85 * fade, 0, 1)
+			end
+			if label then
+				label.TextTransparency = math.clamp(1 - fade, 0, 1)
 				if e.hum and e.hp0 then
 					if e.done then
 						-- kill already recorded; a fast respawn would overwrite the 0 with full HP
@@ -3849,10 +3848,15 @@ do
 				if isShotRemote(self, argc, a1, a2) then
 					lastShotRemoteName = lastFireRemoteName
 					lastFireAt = os.clock()
+					local matched = false
 					if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
-						commitShotMatch(a1, a2)
+						matched = commitShotMatch(a1, a2)
 					end
-					commitShotIfFresh()
+					-- only use the loose window when the exact pair did not commit,
+					-- otherwise one shot draws two tracers
+					if not matched then
+						commitShotIfFresh()
+					end
 				end
 			end
 			if silentPos == nil then
@@ -4258,4 +4262,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v65 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v66 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

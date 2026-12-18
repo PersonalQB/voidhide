@@ -2,13 +2,13 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v65` debug shots must queue to the render loop: `task.defer` inside hooked `__namecall` inherits restricted identity so `Instance.new` failed with `The current thread cannot access 'Instance' (lacking capability Plugin)`)
+Last reviewed: 2026-12-17 (`v66` debug shots draw one simple 3D neon tracer part + billboard per shot; exact match no longer double-commits through the window fallback)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v65`** (print `[hsaim] v65 loaded ...`).
-- **GitHub `main` raw serves: `v64`** — v65 is LOCAL ONLY, not pushed.
-- **Loadstring is NOT up to date with local code — say push to publish v65.**
+- **Local `hsaim.lua` version: `v66`** (print `[hsaim] v66 loaded ...`).
+- **GitHub `main` raw serves: `v65`** — v66 is LOCAL ONLY, not pushed.
+- **Loadstring is NOT up to date with local code — say push to publish v66.**
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=60"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -215,6 +215,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Debug shots finally drew live in v65, but one shot gave multiple screen lines and they looked buggy. Two fixes in v66: (1) exact `commitShotMatch` success no longer falls through into `commitShotIfFresh`, so the loose 0.5s window cannot commit a second pending shot for the same remote; (2) tracers are now simple 3D geometry: an anchored, `CanQuery=false`/`CanCollide=false`/`CanTouch=false` neon Part from origin to hitPos (`Size = 0.12 x 0.12 x dist`, midpoint `CFrame.lookAt`), with a `BillboardGui` damage label on an Attachment at the hit end; fades via Part.Transparency/TextTransparency over 10s and destroys itself. No more screen-space `WorldToViewportPoint` Frame lines. Version `v66` (local only until pushed).
 - **2026-12-17** — v63/v64 dump showed the real failure: `rec=err The current thread cannot access 'Instance' (lacking capability Plugin)`. `commitPending` used `task.defer` from inside the hooked `__namecall` thread, so the deferred thread ran with restricted identity and `Instance.new("Frame")` in `recordShot` was denied. v65: `commitPending` pushes the shot onto `shotQueue`; `updateShotDebug` (main render loop, executor capability — same thread that already builds ESP) drains it and calls `recordShot` there; toggling off clears the queue; same `rec=` diagnostic. Version `v65` (local only until pushed).
 - **2026-12-17** — Debug shot lines were unreadable on mobile at 1.5s life; `SHOT_DEBUG_LIFE` now 10s (max 8 live lines still). Version `v64` (local only until pushed).
 - **2026-12-17** — v62 dump ruled out the matcher: `debugshots: ... committed=58 ... shotremote=WeaponRemotes.Fire fireAgo=68.03 match=hit d=0.000 dot=1.0000 cand=6`. Pairing works; failure is in record/draw (or debug toggle/overlay lifetime). v63: damage label had no `Size` (clipped to 0×0) → `label.Size = UDim2.fromOffset(360, 18)` and `Visible = false` until projected; shot line gets initial `Size` + hidden until projected; `commitPending` now captures `pcall(recordShot)` error into `shotRecordInfo` (`made=N live=N` / `err ...` / `off`) and `render` captures `pcall(updateShotDebug)` errors (`draw ...`); F8 `debugshots:` prints `rec=`. Version `v63` (local only until pushed).
