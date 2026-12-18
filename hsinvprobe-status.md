@@ -2,12 +2,12 @@
 
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=3"))()`
-Status: **pushed to `main` in `4827a24`** — raw verified serving v3 (28961 bytes, `[hsinvprobe] v3 loaded`). v3 auto-replaces an older loaded instance (v1/v2 used to no-op with `already loaded`, which is why the second report was still v1).
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=4"))()`
+Status: **v4** — fixes the v2/v3 snapshot throw (`isShown` read `.Visible` on `PlayerGui`, which has no such property, so every snapshot failed silently in a `pcall` and the report said `snapshot: none yet`). `isShown` now stops at PlayerGui/CoreGui and reads `.Visible` through `pcall`; snapshot errors go through `takeSnapSafe` and are printed as `== snapshot FAILED: ...` instead of being swallowed. v3 auto-replaced older loaded instances (`already loaded` no-op fixed).
 
 ## What it is
 
-Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v3: if `getgenv().hsinvprobe_loaded` is set, the new load calls the previous instance's `getgenv().hsinvprobe_unload()` and continues, instead of returning `already loaded` and leaving the stale panel on screen. v2 additions after the first report:
+Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v4: `isShown` no longer walks `.Visible` past `ScreenGui` onto `PlayerGui` (that threw on every snapshot in v2/v3, leaving `snapshot: none yet`); snapshot errors are captured by `takeSnapSafe` and shown in the report as `== snapshot FAILED: <err>`. v3: if `getgenv().hsinvprobe_loaded` is set, the new load calls the previous instance's `getgenv().hsinvprobe_unload()` and continues, instead of returning `already loaded` and leaving the stale panel on screen. v2 additions after the first report:
 
 - **`Remotes.Request` treated as the op protocol**: every `InvokeServer`/`FireServer` on a remote whose leaf is `Request` gets up to 24 arg samples and 12 return samples (full formatter: tables 4 deep, 20 keys/entries, strings 100 chars), an aggregated op list (`args[1]` -> count), and the first caller stack frames (`debug.info` `"sl"`, 3 frames).
 - **Active-GUI snapshot fixed**: only instances whose whole Visible chain up to an `Enabled` ScreenGui is true are collected, so hidden HUD labels no longer eat the cap; every active ScreenGui is listed with its descendant count; labels include their instance `Name`; visible GUI instance attributes are captured (slot/item data often sits in attributes on frames); `TextLabel`/`TextButton`/`TextBox` text capped at 250 rows, GUI attrs at 60, 6000-descendant walk.
@@ -39,6 +39,11 @@ The copied report had v1's `flow:` line and no `active ScreenGuis:` / `GUI insta
 - `Request:InvokeServer("inv.equip", {from="b3"})` -> `{ok=true}`. Slots are `e1..` (hotbar) and `b1..` (bag/backpack); `from="b3"` = backpack slot 3.
 - MOCHILA lives under ScreenGui **`Screens`**: labels `🎒 MOCHILA`, `5/14` (used/capacity), counts `×5`, `×2`, `+1`, ` 50`, and the empty-selection hint `No llevas nada encima` ("you're not carrying anything on you"). Item names are not plain TextLabel text — likely ImageLabels/ViewportFrames + attributes, which v2's GUI attr dump / instance names and active-screen list cover.
 - Still no inventory in Player attributes, no Backpack tools, no ChildAdded/AttributeChanged during the run.
+
+## Third report (v3, 2026-12-17)
+
+- New `flow:` line and `at ...Presence:17` stack lines prove v3 ran; remote hook works. Only `Remotes.Event` "here" was seen (no `inv.*` in this run).
+- `snapshot: none yet`: the v2/v3 snapshot threw inside `pcall(takeSnap)` because `isShown` kept walking up to `PlayerGui` and read `.Visible` (PlayerGui has no Visible property). Fixed in v4 (`takeSnapSafe` + report `== snapshot FAILED:` line if anything else throws).
 
 ## What v2 should answer
 

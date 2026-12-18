@@ -413,6 +413,7 @@ end
 ------------------------------------------------------------------------------
 local lastSnap = nil
 local lastSnapAt = 0
+local lastSnapErr = nil
 
 local function describeChildren(root, limit)
 	local out = {}
@@ -472,8 +473,16 @@ local function isShown(inst)
 			if cur.Enabled == false then
 				return false
 			end
-		elseif cur.Visible == false then
-			return false
+		elseif cls == "PlayerGui" or cls == "CoreGui" then
+			break
+		else
+			-- parents can be Folders (no Visible property); never let that throw
+			local ok, vis = pcall(function()
+				return cur.Visible
+			end)
+			if ok and vis == false then
+				return false
+			end
 		end
 		cur = cur.Parent
 		hops = hops + 1
@@ -667,6 +676,17 @@ local function takeSnap()
 
 	lastSnap = snap
 	lastSnapAt = os.clock()
+	lastSnapErr = nil
+end
+
+-- never swallow a snapshot error again: past pcall-only calls reported
+-- "snapshot: none yet" with no hint of what threw
+local function takeSnapSafe()
+	local ok, err = pcall(takeSnap)
+	if not ok then
+		lastSnapErr = tostring(err)
+	end
+	return ok
 end
 
 ------------------------------------------------------------------------------
@@ -754,6 +774,9 @@ local function buildReport()
 
 	local s = lastSnap
 	out[#out + 1] = ""
+	if lastSnapErr then
+		out[#out + 1] = "== snapshot FAILED: " .. lastSnapErr
+	end
 	if not s then
 		out[#out + 1] = "== snapshot: none yet"
 	else
@@ -796,7 +819,7 @@ local function buildReport()
 end
 getgenv().hsinvprobe_report = buildReport
 getgenv().hsinvprobe_snap = function()
-	pcall(takeSnap)
+	takeSnapSafe()
 end
 
 ------------------------------------------------------------------------------
@@ -990,11 +1013,11 @@ local function buildUi()
 		probeSG.Enabled = false
 	end)
 	snapBtn.MouseButton1Click:Connect(function()
-		pcall(takeSnap)
+		takeSnapSafe()
 		refreshPreview()
 	end)
 	copyBtn.MouseButton1Click:Connect(function()
-		pcall(takeSnap)
+		takeSnapSafe()
 		local report = buildReport()
 		local wrote = false
 		if type(writefile) == "function" then
@@ -1087,7 +1110,7 @@ end
 buildUi()
 wirePlayerEvents()
 local hooked = installHooks()
-pcall(takeSnap)
+takeSnapSafe()
 
 addConn(UserInputService.InputBegan:Connect(function(input)
 	if input.KeyCode == Enum.KeyCode.End then
@@ -1100,14 +1123,14 @@ task.spawn(function()
 	while getgenv().hsinvprobe_loaded do
 		if os.clock() >= nextSnap then
 			nextSnap = os.clock() + CONFIG.SnapEvery
-			pcall(takeSnap)
+			takeSnapSafe()
 		end
 		pcall(refreshPreview)
 		task.wait(0.5)
 	end
 end)
 
-print("[hsinvprobe] v3 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
+print("[hsinvprobe] v4 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
 if not hooked then
 	print("[hsinvprobe] namecall hook failed; remote args/returns will be empty, snapshot still works")
 end
