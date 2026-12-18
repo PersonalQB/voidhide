@@ -32,7 +32,11 @@ local CONFIG = {
 	MaxOtherReturns = 2,
 	RequestSamples = 24, -- Remotes.Request carries the op protocol ("inv.drop" ...)
 	RequestReturns = 12,
-	ReportMax = 24000, -- chars; mobile clipboard / paste friendly
+	IncomingMax = 60, -- distinct OnClientEvent remotes tracked
+	IncomingKeySamples = 20, -- OnClientEvent arg samples for inventory-ish remotes / event buses
+	IncomingOtherSamples = 3,
+	MaxNodes = 140, -- GUI node rows (Screens tree, image slots)
+	ReportMax = 32000, -- chars; mobile clipboard / paste friendly
 	LogMax = 40, -- attribute / child-added ring
 	LabelMax = 250, -- visible PlayerGui text rows
 	ScreensMax = 24, -- active ScreenGuis listed
@@ -334,6 +338,95 @@ local function recordRemote(path, method, args, res, stk)
 	end
 end
 
+local conns = {}
+local function addConn(c)
+	table.insert(conns, c)
+	return c
+end
+
+------------------------------------------------------------------------------
+-- incoming server pushes (RemoteEvent:OnClientEvent): server -> client state
+-- such as inventory updates arrive here, not through FireServer/InvokeServer
+------------------------------------------------------------------------------
+local incoming = {}
+local incomingOrder = {}
+local incomingDropped = 0
+
+local function recordIncoming(path, args)
+	local low = string.lower(path)
+	local leaf = low:match("([^%.]+)$") or low
+	-- generic "Event" buses carry op-name first args just like Request
+	local bus = (leaf == "event")
+	local rec = incoming[path]
+	if not rec then
+		if #incomingOrder >= CONFIG.IncomingMax then
+			incomingDropped = incomingDropped + 1
+			return
+		end
+		rec = {
+			path = path,
+			low = low,
+			bus = bus,
+			key = looksInventory(low) or bus,
+			count = 0,
+			samples = {},
+			ops = {},
+			first = os.clock() - t0,
+		}
+		incoming[path] = rec
+		incomingOrder[#incomingOrder + 1] = rec
+	end
+	rec.count = rec.count + 1
+	rec.last = os.clock() - t0
+	if args and type(args[1]) == "string" then
+		local op = args[1]
+		if #op > 48 then
+			op = op:sub(1, 48) .. "..."
+		end
+		rec.ops[op] = (rec.ops[op] or 0) + 1
+	end
+	local cap = rec.key and CONFIG.IncomingKeySamples or CONFIG.IncomingOtherSamples
+	if #rec.samples < cap and args then
+		local ok, s = pcall(fmtArgs, args, 6)
+		if ok then
+			rec.samples[#rec.samples + 1] = string.format("t=%.2f %s", rec.last, s)
+		end
+	end
+end
+
+local INCOMING_HOOKED = 0
+
+local function wireIncoming()
+	local RS = game:GetService("ReplicatedStorage")
+	local ok, desc = pcall(function()
+		return RS:GetDescendants()
+	end)
+	if not ok or type(desc) ~= "table" then
+		return 0
+	end
+	local hookedN = 0
+	for _, d in ipairs(desc) do
+		local cls = d.ClassName
+		if cls == "RemoteEvent" or cls == "UnreliableRemoteEvent" then
+			if hookedN >= 200 then
+				break
+			end
+			local path = safePath(d)
+			local cok, conn = pcall(function()
+				return d.OnClientEvent:Connect(function(...)
+					local args = { ... }
+					pcall(recordIncoming, path, args)
+				end)
+			end)
+			if cok and conn then
+				addConn(conn)
+				hookedN = hookedN + 1
+			end
+		end
+	end
+	return hookedN
+end
+
 ------------------------------------------------------------------------------
 -- attribute / child-added logs
 ------------------------------------------------------------------------------
@@ -347,12 +440,6 @@ local function pushRing(ring, line)
 	while #ring > CONFIG.LogMax do
 		table.remove(ring, 1)
 	end
-end
-
-local conns = {}
-local function addConn(c)
-	table.insert(conns, c)
-	return c
 end
 
 local function hookAttrs(inst, label)
@@ -598,6 +685,7 @@ local function takeSnap()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	snap.screens = {}
 	snap.guiAttrs = {}
+	snap.nodes = {}
 	if pg then
 		local gok, desc = pcall(function()
 			return pg:GetDescendants()
@@ -668,6 +756,47 @@ local function takeSnap()
 								)
 							end
 						end
+						-- structure of the backpack screen: slot frames, icons, buttons
+						if #snap.nodes < CONFIG.MaxNodes and scr.Name == "Screens" then
+							if
+								cls == "Frame"
+								or cls == "ImageLabel"
+								or cls == "ImageButton"
+								or cls == "ViewportFrame"
+								or cls == "TextButton"
+							then
+								if isShown(d) then
+									local img = ""
+									if cls == "ImageLabel" or cls == "ImageButton" then
+										local iok, im = pcall(function()
+											return d.Image
+										end)
+										if iok and type(im) == "string" and im ~= "" then
+											img = " img=" .. tostring(im:match("%d+") or im:sub(1, 60))
+										end
+									end
+									local txt = ""
+									if cls == "TextButton" then
+										local tok2, tval = pcall(function()
+											return d.Text
+										end)
+										if tok2 and type(tval) == "string" and #tval > 0 then
+											tok2 = tval:gsub("%s+", " ")
+											txt = " text=" .. string.format("%q", tok2:sub(1, 40))
+										end
+									end
+									snap.nodes[#snap.nodes + 1] = string.format(
+										"[%s] %s %s (%s)%s%s",
+										scr.Name,
+										cls,
+										relPath(d, scr),
+										d.Name,
+										img,
+										txt
+									)
+								end
+							end
+						end
 					end
 				end
 			end
@@ -701,15 +830,17 @@ local function buildReport()
 		end
 	end
 	out[#out + 1] = string.format(
-		"remotes=%d inventory-ish=%d dropped=%d noise=%d attrsChanged=%d childrenAdded=%d",
+		"remotes=%d inventory-ish=%d dropped=%d noise=%d incoming=%d incomingHooked=%d attrsChanged=%d childrenAdded=%d",
 		#remoteOrder,
 		keyCount,
 		remoteDropped,
 		noiseCount,
+		#incomingOrder,
+		INCOMING_HOOKED,
 		attrChanged,
 		childAdded
 	)
-	out[#out + 1] = "flow: open MOCHILA, keep it open, tap copy (copy snapshots first); also browse/move/drop an item"
+	out[#out + 1] = "flow: open MOCHILA, tap an item, keep it open; equip/unequip/drop once so the server pushes state; copy while open"
 
 	out[#out + 1] = ""
 	out[#out + 1] = "== remotes (inventory-ish first, then by first seen)"
@@ -753,6 +884,48 @@ local function buildReport()
 	end
 	for _, rec in ipairs(other) do
 		addRec(rec)
+	end
+
+	out[#out + 1] = ""
+	out[#out + 1] = string.format("== incoming OnClientEvent (paths=%d dropped=%d)", #incomingOrder, incomingDropped)
+	if #incomingOrder == 0 then
+		out[#out + 1] = "  none yet - the server pushed nothing to this client while loaded"
+	else
+		local kIn, oIn = {}, {}
+		for _, rec in ipairs(incomingOrder) do
+			if rec.key then
+				kIn[#kIn + 1] = rec
+			else
+				oIn[#oIn + 1] = rec
+			end
+		end
+		local function addIncoming(rec)
+			out[#out + 1] = string.format("  %s  x%d  t=%.1f..%.1f", rec.path, rec.count, rec.first, rec.last or rec.first)
+			if rec.ops then
+				local opKeys = {}
+				for op in pairs(rec.ops) do
+					opKeys[#opKeys + 1] = op
+				end
+				if #opKeys > 0 then
+					table.sort(opKeys)
+					local parts = {}
+					for i = 1, math.min(#opKeys, 16) do
+						local op = opKeys[i]
+						parts[#parts + 1] = op .. " x" .. tostring(rec.ops[op])
+					end
+					out[#out + 1] = "     ops: " .. table.concat(parts, ", ")
+				end
+			end
+			for _, line in ipairs(rec.samples) do
+				out[#out + 1] = "     " .. line
+			end
+		end
+		for _, rec in ipairs(kIn) do
+			addIncoming(rec)
+		end
+		for _, rec in ipairs(oIn) do
+			addIncoming(rec)
+		end
 	end
 
 	out[#out + 1] = ""
@@ -806,6 +979,12 @@ local function buildReport()
 		if #s.guiAttrs > 0 then
 			out[#out + 1] = "  GUI instance attrs:"
 			for _, line in ipairs(s.guiAttrs) do
+				out[#out + 1] = "     " .. line
+			end
+		end
+		if #s.nodes > 0 then
+			out[#out + 1] = string.format("  GUI nodes (Screens tree, showing %d):", #s.nodes)
+			for _, line in ipairs(s.nodes) do
 				out[#out + 1] = "     " .. line
 			end
 		end
@@ -1040,14 +1219,15 @@ refreshPreview = function()
 	end
 	local lines = {}
 	lines[#lines + 1] = string.format(
-		"remotes %d, inv-ish %d, attrs %d, children %d, snap t=%s",
+		"remotes %d, inv-ish %d, incoming %d, attrs %d, children %d, snap t=%s",
 		#remoteOrder,
 		keyCount,
+		#incomingOrder,
 		attrChanged,
 		childAdded,
 		lastSnap and string.format("%.1f", lastSnap.at) or "-"
 	)
-	lines[#lines + 1] = "open MOCHILA, keep it open, tap copy"
+	lines[#lines + 1] = "open MOCHILA, tap item, equip/drop once, copy while open"
 	lines[#lines + 1] = "last remotes:"
 	local start = math.max(1, #remoteOrder - 4)
 	if #remoteOrder == 0 then
@@ -1109,6 +1289,7 @@ end
 
 buildUi()
 wirePlayerEvents()
+INCOMING_HOOKED = wireIncoming()
 local hooked = installHooks()
 takeSnapSafe()
 
@@ -1130,7 +1311,7 @@ task.spawn(function()
 	end
 end)
 
-print("[hsinvprobe] v4 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
+print("[hsinvprobe] v5 loaded - hook=" .. tostring(hooked) .. ", incoming=" .. tostring(INCOMING_HOOKED) .. ", open MOCHILA, tap item, copy, END unload")
 if not hooked then
 	print("[hsinvprobe] namecall hook failed; remote args/returns will be empty, snapshot still works")
 end

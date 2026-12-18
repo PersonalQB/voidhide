@@ -2,12 +2,12 @@
 
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=4"))()`
-Status: **pushed to `main` in `737f582`** — commit-pinned raw verified serving v4 (29547 bytes, `[hsinvprobe] v4 loaded`). `main` raw CDN was still caching v3 at last check; use `https://raw.githubusercontent.com/PersonalQB/voidhide/737f582/hsinvprobe.lua?v=4` until `main` catches up. v4 fixes the v2/v3 snapshot throw (`isShown` read `.Visible` on `PlayerGui`, which has no such property, so every snapshot failed silently in a `pcall` and the report said `snapshot: none yet`). `isShown` now stops at PlayerGui/CoreGui and reads `.Visible` through `pcall`; snapshot errors go through `takeSnapSafe` and are printed as `== snapshot FAILED: ...` instead of being swallowed. v3 auto-replaced older loaded instances (`already loaded` no-op fixed).
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=5"))()`
+Status: **v5 — local only, not pushed yet.** v5 adds `RemoteEvent.OnClientEvent` listeners (server→client pushes such as inventory state; generic `Event` buses treated like `Request` with an op list) and a `Screens` GUI node dump (slot frames, image ids, buttons). v4 fixed the snapshot throw; v3 auto-replaced older instances.
 
 ## What it is
 
-Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v4: `isShown` no longer walks `.Visible` past `ScreenGui` onto `PlayerGui` (that threw on every snapshot in v2/v3, leaving `snapshot: none yet`); snapshot errors are captured by `takeSnapSafe` and shown in the report as `== snapshot FAILED: <err>`. v3: if `getgenv().hsinvprobe_loaded` is set, the new load calls the previous instance's `getgenv().hsinvprobe_unload()` and continues, instead of returning `already loaded` and leaving the stale panel on screen. v2 additions after the first report:
+Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v5: connects `OnClientEvent` on every `RemoteEvent`/`UnreliableRemoteEvent` under `ReplicatedStorage` (cap 200; listener is additive, game handlers untouched) and records path, count and args samples; a generic `Event` bus gets 20 samples and an `ops:` list from `args[1]` just like `Request`. Snapshot adds a `Screens` GUI node dump: every shown `Frame`/`ImageLabel`/`ImageButton`/`ViewportFrame`/`TextButton` under the `Screens` ScreenGui with relative path, instance name, numeric image asset id and button text (cap 140). v4: `isShown` no longer walks `.Visible` past `ScreenGui` onto `PlayerGui` (that threw on every snapshot in v2/v3, leaving `snapshot: none yet`); snapshot errors are captured by `takeSnapSafe` and shown in the report as `== snapshot FAILED: <err>`. v3: if `getgenv().hsinvprobe_loaded` is set, the new load calls the previous instance's `getgenv().hsinvprobe_unload()` and continues, instead of returning `already loaded` and leaving the stale panel on screen. v2 additions after the first report:
 
 - **`Remotes.Request` treated as the op protocol**: every `InvokeServer`/`FireServer` on a remote whose leaf is `Request` gets up to 24 arg samples and 12 return samples (full formatter: tables 4 deep, 20 keys/entries, strings 100 chars), an aggregated op list (`args[1]` -> count), and the first caller stack frames (`debug.info` `"sl"`, 3 frames).
 - **Active-GUI snapshot fixed**: only instances whose whole Visible chain up to an `Enabled` ScreenGui is true are collected, so hidden HUD labels no longer eat the cap; every active ScreenGui is listed with its descendant count; labels include their instance `Name`; visible GUI instance attributes are captured (slot/item data often sits in attributes on frames); `TextLabel`/`TextButton`/`TextBox` text capped at 250 rows, GUI attrs at 60, 6000-descendant walk.
@@ -15,10 +15,10 @@ Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsai
 
 ## Use
 
-1. Load `hsinvprobe.lua` (v2).
-2. In game: open **MOCHILA** and leave it open; while open use/move/drop an item if possible.
+1. Load `hsinvprobe.lua` (v5; it auto-replaces any older instance).
+2. In game: open **MOCHILA**, tap an item (e.g. GLOCK) so its details show, leave MOCHILA open; then equip/unequip or drop one item once so the server pushes updated state.
 3. Tap `copy` **while MOCHILA is still open** (copy takes a fresh snapshot first, then builds the report and writes `hsinvprobe.txt`).
-4. Paste the report.
+4. Paste the report against the commit-pinned URL if `main` raw is still caching the previous version.
 
 `snap` forces a snapshot without copying; `close` hides the panel; `END` unloads and restores the hook (only if ours is still the top `__namecall` wrapper).
 
@@ -44,6 +44,13 @@ The copied report had v1's `flow:` line and no `active ScreenGuis:` / `GUI insta
 
 - New `flow:` line and `at ...Presence:17` stack lines prove v3 ran; remote hook works. Only `Remotes.Event` "here" was seen (no `inv.*` in this run).
 - `snapshot: none yet`: the v2/v3 snapshot threw inside `pcall(takeSnap)` because `isShown` kept walking up to `PlayerGui` and read `.Visible` (PlayerGui has no Visible property). Fixed in v4 (`takeSnapSafe` + report `== snapshot FAILED:` line if anything else throws).
+
+## Fourth report (v4, 2026-12-17) — snapshot works
+
+- Selected GLOCK item in MOCHILA renders as plain labels under `Screens`: `Title: GLOCK`, `Descripcion: La de siempre: ligera, fiable y con un cargador generoso`, and stat rows `Daño: 16`, `Cadencia: 300 por minuto`, `Cargador: 1/17`, `Alcance: 67 studs`, `Munición: Munición ligera`, `Durabilidad: 144/200`; buttons `SOLTAR`, `DESEQUIPAR`. The grid itself (counts `5/14`, `×5`, `×2`, `+1`) is not in text labels -> images/frames, hence the v5 `Screens` node dump.
+- `Hud` hotbar frames have only `Key` attrs (`fists` 1, `e1` 2, `e2` 3, `e3` 4) and `e2/Tarjeta/Vida` has `Max=200, Vertical=true`; no item-id attributes anywhere in the active GUI.
+- Active ScreenGuis: `Screens:87`, `Hud:139`, `MainMenu:203`, `ContrabandKeypad:133`, ... ; no new `inv.*` request fired by opening MOCHILA or selecting the item.
+- No `OnClientEvent` capture existed in v4; inventory state from the server likely arrives there (or only the item definition lives in memory). v5 listens.
 
 ## What v2 should answer
 
