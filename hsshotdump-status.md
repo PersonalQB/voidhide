@@ -69,6 +69,15 @@ mark 1: player @ t=4.120
 2. Auto-mark: start a new segment on each trigger/click instead of a button tap.
 3. Correlate `res.Instance` with a character and print `Humanoid` HP delta inline (currently done by hsaim's own overlay).
 
+## Result on Hoodside (2026-12-17)
+
+One marked ground shot decoded the real pair:
+- fire: `WeaponRemotes.Fire` (`Client.WeaponController:365`) `argc=4` `[V3 origin, V3 dir, unixMs, {...}]`
+- ray: `ReplicatedStorage.Shared.Hitbox:75` `workspace:Raycast` with the same origin and direction, ~1 ms earlier, variable length (not the constant 900 ray)
+- noise: `WeaponRemotes.Track`/`.Aim` ~30-60/s, `Remotes.Event("here")` from `Presence:17` ~1/s, 900-stud `Hitbox` ray, `StrafeLegs:175`, `Popper:275` camera zoom, micro `Hitbox` rays
+
+Fed into `hsaim` v61 (`commitShotMatch` + `isShotRemote` cleanup; see `hsaim-status.md`).
+
 ## Notes
 
 - Read `hsaim-status.md` first. This tool exists because v53–v58 debug shots matched ray↔remote by heuristics (name list, 0.5s symmetric window); the report replaces those guesses with the measured pair.

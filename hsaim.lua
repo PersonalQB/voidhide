@@ -362,6 +362,15 @@ local pendingShot = nil
 local lastFireRemoteName = "none"
 local lastFireAt = -1e9 -- clock of the last shot remote, either side of the ray
 local shotDebugCommitted = 0
+-- Measured shot pair (hsshotdump, Hoodside): the real fire remote is
+-- WeaponRemotes.Fire(origin, dir, timestamp, {...}) and the shot's own ray is
+-- the Hitbox Raycast 1ms earlier using the SAME origin variable and dir. So
+-- Fire arg[1] matches the pending ray's origin exactly; keep a few recent
+-- candidates so an ambient ray between the two cannot eat the match.
+local SHOT_ORIGIN_EPS = 0.02
+local SHOT_DIR_DOT = 0.99
+local SHOT_CANDIDATES = 6
+local shotCandidates = {}
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -450,11 +459,35 @@ local function recordShot(origin, hitPos, inst)
 	}
 end
 
--- Commit the buffered ray only when a fire remote fired within the window, on
--- either side of it. The old code only accepted "ray first, remote next", but
--- the game can fire its remote before it raycasts (server asks, client then
--- traces); that order left every real shot pending forever and the overlay
--- looked dead while hits landed. Symmetric window fixes both orders.
+local function commitPending(p)
+	pendingShot = nil
+	for i = #shotCandidates, 1, -1 do
+		if shotCandidates[i] == p then
+			table.remove(shotCandidates, i)
+		end
+	end
+	shotDebugCommitted = shotDebugCommitted + 1
+	-- deferred: recordShot does Instance namecalls and would clobber the
+	-- method oldNamecall still needs for the call we are inside of
+	task.defer(function()
+		pcall(recordShot, p.origin, p.hitPos, p.inst)
+	end)
+end
+
+local function bufferShot(origin, dir, hitPos, inst)
+	local p = { origin = origin, dir = dir, hitPos = hitPos, inst = inst, at = os.clock() }
+	pendingShot = p
+	shotCandidates[#shotCandidates + 1] = p
+	while #shotCandidates > SHOT_CANDIDATES do
+		table.remove(shotCandidates, 1)
+	end
+	return p
+end
+
+-- Fallback for games whose fire remote does not carry the shot vectors:
+-- commit the latest pending ray when a recognized fire remote fired within the
+-- symmetric window. Measured Hoodside order is ray -> Fire 1ms later, but the
+-- window also covers remote-first games.
 local function commitShotIfFresh()
 	local p = pendingShot
 	if not p then
@@ -463,13 +496,31 @@ local function commitShotIfFresh()
 	if math.abs(os.clock() - lastFireAt) > SHOT_REMOTE_WINDOW then
 		return
 	end
-	pendingShot = nil
-	shotDebugCommitted = shotDebugCommitted + 1
-	-- deferred: recordShot does Instance namecalls and would clobber the
-	-- method oldNamecall still needs for the call we are inside of
-	task.defer(function()
-		pcall(recordShot, p.origin, p.hitPos, p.inst)
-	end)
+	commitPending(p)
+end
+
+-- Exact match: WeaponRemotes.Fire(origin, dir, ...) hands us the origin and
+-- direction the shot ray used. No timing guess, no word list; plain vector
+-- math only because :Dot is a namecall and this runs inside __namecall.
+local function commitShotMatch(origin, dir)
+	if typeof(origin) ~= "Vector3" or typeof(dir) ~= "Vector3" then
+		return false
+	end
+	for i = #shotCandidates, 1, -1 do
+		local p = shotCandidates[i]
+		if p.origin and (p.origin - origin).Magnitude <= SHOT_ORIGIN_EPS then
+			local pd = p.dir
+			if typeof(pd) == "Vector3" and pd.Magnitude > 0.001 and dir.Magnitude > 0.001 then
+				local pu, du = pd.Unit, dir.Unit
+				local dot = pu.X * du.X + pu.Y * du.Y + pu.Z * du.Z
+				if dot >= SHOT_DIR_DOT then
+					commitPending(p)
+					return true
+				end
+			end
+		end
+	end
+	return false
 end
 
 local function updateShotDebug(cam)
@@ -2896,6 +2947,7 @@ local function buildMenu()
 		if not on then
 			clearShotDebug()
 			pendingShot = nil
+			shotCandidates = {}
 		end
 	end)
 	addBind("Aim Key", "AimButton")
@@ -3698,23 +3750,31 @@ do
 			return ok and label or "?"
 		end
 
-		-- The probed fire remote is Remotes.Event fired with no args. Accept the
-		-- known names, a parent called Remotes, a shot-ish name (renamed remote
-		-- that passes args), or a no-arg RemoteEvent/RemoteFunction fire, so a
-		-- renamed remote still traces while unrelated arg-carrying remotes do not.
+		-- Measured fire remotes (hsshotdump):
+		--   shot:   WeaponRemotes.Fire(origin, dir, timestamp, {...})
+		--   spam:   WeaponRemotes.Track / .Aim fire 30-60x/s and are not shots
+		--   noise:  Remotes.Event("here") from Presence every ~1s
+		-- so a bare Remotes child or an `Event` only counts when it fired with
+		-- no args (the old probed shape); the arg-carrying Presence ping is not
+		-- a fire remote. Shot-ish names still trace renamed remotes.
 		local SHOT_REMOTE_WORDS = { "shot", "fire", "shoot", "gun", "weapon", "bullet", "damage" }
-		local function isShotRemote(obj, argc)
+		local function isShotRemote(obj, argc, a1, a2)
 			if not obj then
 				return false
 			end
 			local ok, yes = pcall(function()
 				local n = obj.Name
-				if n == "Event" or n == "WeaponEvent" then
+				local p = obj.Parent
+				local pname = p and p.Name or ""
+				-- exact measured shot remote
+				if n == "Fire" and pname == "WeaponRemotes" then
 					return true
 				end
-				local p = obj.Parent
-				if p ~= nil and p.Name == "Remotes" then
-					return true
+				if n == "Event" or n == "WeaponEvent" then
+					return argc == 0
+				end
+				if pname == "Remotes" then
+					return argc == 0
 				end
 				local low = string.lower(n)
 				for _, word in ipairs(SHOT_REMOTE_WORDS) do
@@ -3741,9 +3801,14 @@ do
 			-- preceded it, the game fires before raycasting on some weapons)
 			-- within the window is the one that gets drawn
 			if method == "FireServer" or method == "InvokeServer" then
+				local argc = select("#", ...)
+				local a1, a2 = ...
 				lastFireRemoteName = remoteLabel(self)
-				if isShotRemote(self, select("#", ...)) then
+				if isShotRemote(self, argc, a1, a2) then
 					lastFireAt = os.clock()
+					if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
+						commitShotMatch(a1, a2)
+					end
 					commitShotIfFresh()
 				end
 			end
@@ -3758,7 +3823,7 @@ do
 						-- forward the exact varargs: rebuilding them can break some bindings
 						local res = oldNamecall(self, ...)
 						if res then
-							pendingShot = { origin = origin, hitPos = res.Position, inst = res.Instance, at = os.clock() }
+							bufferShot(origin, dir, res.Position, res.Instance)
 							commitShotIfFresh()
 						end
 						return res
@@ -3797,7 +3862,7 @@ do
 								-- untouched so the fire loop never wedges on a nil
 								local own = oldNamecall(self, ...)
 								if CONFIG.DebugShots and own then
-									pendingShot = { origin = origin, hitPos = own.Position, inst = own.Instance, at = os.clock() }
+									bufferShot(origin, dir, own.Position, own.Instance)
 									commitShotIfFresh()
 								end
 								return own
@@ -3807,7 +3872,7 @@ do
 								silentHits = silentHits + 1
 							end
 							if CONFIG.DebugShots then
-								pendingShot = { origin = origin, hitPos = res.Position, inst = inst, at = os.clock() }
+								bufferShot(origin, dir, res.Position, inst)
 								commitShotIfFresh()
 							end
 							return res
@@ -4150,4 +4215,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v60 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v61 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
