@@ -1,7 +1,7 @@
 -- hsaim.lua
--- hoodside aim assist + esp :: executor localscript
+-- hoodside aim assist + esp + local-only name spoofer :: executor localscript
 -- hold RMB to aim at the nearest visible player inside the fov ring
--- RSHIFT menu, END unload
+-- RSHIFT menu (aim / names tabs), END unload
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -1118,9 +1118,503 @@ local HP_SIDE_GAP = 1.75
 local HP_BAR_MIN_PX = 8
 local HP_BAR_W_RATIO = 0.03
 
--- name spoofer bridge: hsname.lua exposes getgenv().hsname_display so ESP
--- tags follow the locally spoofed name instead of the replicated one
+---------------------------------------------------------------------------
+-- name spoofer (local only): changes how names render on THIS client only.
+-- nothing is sent to the server. menu: names tab, or getgenv().hsaim_names
+---------------------------------------------------------------------------
+local spoofMenuSG = nil
+local refreshNameUi = nil
+-- forward handles into the block below so the chunk stays far from Luau's
+-- 200 active-local limit
+local spoofState, setNameSpoof, unloadNameSpoof, spoofNameFor
+
+do
+	local TextChatService = game:GetService("TextChatService")
+	local spoofAlive = true
+
+	local NAME_MAX_LEN = 20 -- Roblox DisplayName limit
+	local NAME_ALIAS_MAX = 6 -- old fakes remembered per player for label re-sweeps
+	local SPOOF_TICK = 0.35 -- seconds between property re-asserts
+
+	spoofState = {
+		selfName = nil, -- fake for LocalPlayer
+		othersName = nil, -- fake for every other player
+		orig = {}, -- [userId] = { name, display, applied, aliases }
+		chatHooked = false,
+		prevIncoming = nil,
+	}
+	local state = spoofState
+	local spoofConns = {}
+
+	local function spoofTrim(v)
+		if type(v) ~= "string" then
+			return nil
+		end
+		v = string.gsub(v, "^%s+", "")
+		v = string.gsub(v, "%s+$", "")
+		if #v > NAME_MAX_LEN then
+			v = string.sub(v, 1, NAME_MAX_LEN)
+		end
+		if v == "" then
+			return nil
+		end
+		return v
+	end
+
+	-- single-pass replace of every source name with `to` (plain find, names can
+	-- hold magic chars). Longest match wins at a position and the emitted `to`
+	-- is never rescanned, so a short original like "Me" cannot re-match inside
+	-- the fake "Me20" and grow it into "Me2020...".
+	local function replaceMany(text, sources, to)
+		if type(text) ~= "string" or text == "" or type(to) ~= "string" or to == "" or #sources == 0 then
+			return text
+		end
+		-- `to` is a candidate too: an existing fake like "Me1" must be consumed
+		-- whole instead of letting the original "Me" re-match its prefix and
+		-- grow it into "Me11" on the next re-assert
+		local pats = {}
+		for i = 1, #sources do
+			pats[i] = sources[i]
+		end
+		pats[#pats + 1] = to
+		-- whole-token matches only (neighbors not [%w_]): a short fake like "e"
+		-- or a prefix name like "Bob" must not rewrite "hello" or "Bobby"
+		local out, pos, n = {}, 1, #text
+		local function tokenAt(a, b)
+			if a > 1 then
+				local c = string.sub(text, a - 1, a - 1)
+				if string.find(c, "[%w_]") then
+					return false
+				end
+			end
+			if b < n then
+				local c = string.sub(text, b + 1, b + 1)
+				if string.find(c, "[%w_]") then
+					return false
+				end
+			end
+			return true
+		end
+		while pos <= n do
+			local bestS, bestE
+			for _, s in ipairs(pats) do
+				local init = pos
+				while true do
+					local a, b = string.find(text, s, init, true)
+					if not a then
+						break
+					end
+					if tokenAt(a, b) then
+						if not bestS or a < bestS or (a == bestS and b > bestE) then
+							bestS, bestE = a, b
+						end
+						break
+					end
+					init = a + 1
+				end
+			end
+			if not bestS then
+				break
+			end
+			if bestS > pos then
+				out[#out + 1] = string.sub(text, pos, bestS - 1)
+			end
+			out[#out + 1] = to
+			pos = bestE + 1
+		end
+		if #out == 0 then
+			return text
+		end
+		out[#out + 1] = string.sub(text, pos)
+		return table.concat(out)
+	end
+
+	local function spoofPlayerByUid(uid)
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.UserId == uid then
+				return plr
+			end
+		end
+		return nil
+	end
+
+	-- captured once, before any fake name is written, so repeated A->B->C
+	-- changes never overwrite the real name that has to be restored later
+	local function origOf(plr)
+		local uid = plr.UserId
+		local info = state.orig[uid]
+		if not info then
+			info = { name = plr.Name, display = plr.DisplayName, applied = nil, aliases = {} }
+			state.orig[uid] = info
+		end
+		return info
+	end
+
+	local function aliasListed(list, s)
+		for _, a in ipairs(list) do
+			if a == s then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- old names to rewrite toward the current target, longest first so a short
+	-- fake can never eat a longer original before it gets its own pass
+	local function sourcesFor(info, target, includeOriginals)
+		local sources, seen = {}, {}
+		local function add(s)
+			if type(s) == "string" and s ~= "" and s ~= target and not seen[s] then
+				seen[s] = true
+				sources[#sources + 1] = s
+			end
+		end
+		for _, a in ipairs(info.aliases) do
+			add(a)
+		end
+		if includeOriginals then
+			add(info.name)
+			add(info.display)
+		end
+		table.sort(sources, function(a, b)
+			return #a > #b
+		end)
+		return sources
+	end
+
+	-- explicit if/else: `cond and selfName or othersName` hands othersName to
+	-- the local player whenever selfName is nil (cleared), which is wrong
+	local function targetFor(plr)
+		if plr == LocalPlayer then
+			return state.selfName
+		end
+		return state.othersName
+	end
+
+	-- a fake shared by several players (everyone-else spoof) cannot be traced
+	-- back to one owner in shared UI (chat/leaderboard) when those owners go to
+	-- different names. An alias is only ambiguous when its owners disagree on
+	-- the destination (e.g. clearing to each player's own original); changing
+	-- one shared fake to another shared fake stays unambiguous and rewrites.
+	local function buildAmbiguousAliases()
+		local destByAlias, ambiguous = {}, {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local info = state.orig[plr.UserId]
+			if info then
+				local d = targetFor(plr) or info.display
+				for _, a in ipairs(info.aliases) do
+					if not ambiguous[a] then
+						local prev = destByAlias[a]
+						if prev == nil then
+							destByAlias[a] = d
+						elseif prev ~= d then
+							ambiguous[a] = true
+						end
+					end
+				end
+			end
+		end
+		return ambiguous
+	end
+
+	local function sweepLabels(root, sources, to, ambiguous)
+		if not root or type(to) ~= "string" or to == "" or #sources == 0 then
+			return
+		end
+		local ok, list = pcall(function()
+			return root:GetDescendants()
+		end)
+		if not ok or type(list) ~= "table" then
+			return
+		end
+		for _, d in ipairs(list) do
+			if d:IsA("TextLabel") then
+				local mine = spoofMenuSG ~= nil and (d == spoofMenuSG or d:IsDescendantOf(spoofMenuSG))
+				if not mine then
+					local okT, t = pcall(function()
+						return d.Text
+					end)
+					if okT and type(t) == "string" and t ~= "" then
+						local use = sources
+						if ambiguous then
+							use = {}
+							for _, s in ipairs(sources) do
+								if not ambiguous[s] then
+									use[#use + 1] = s
+								end
+							end
+						end
+						local nt = replaceMany(t, use, to)
+						if nt ~= t then
+							pcall(function()
+								d.Text = nt
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function applyNameProps(plr, target)
+		local info = origOf(plr)
+		local shown = target or info.display
+		pcall(function()
+			plr.DisplayName = shown
+		end)
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			pcall(function()
+				hum.DisplayName = shown
+			end)
+		end
+	end
+
+	-- full pass for one player on a spoof change: bookkeeping + props + labels
+	local function applyOne(plr, target, ambiguous)
+		pcall(function()
+			local info = origOf(plr)
+			local prev = info.applied
+			-- prev ~= target: a re-assert of the same fake must not push the
+			-- current target into the alias ring (it would erode old aliases)
+			if prev and prev ~= target and prev ~= info.display and prev ~= info.name and not aliasListed(info.aliases, prev) then
+				table.insert(info.aliases, prev)
+				if #info.aliases > NAME_ALIAS_MAX then
+					table.remove(info.aliases, 1)
+				end
+			end
+			if target then
+				for i = #info.aliases, 1, -1 do
+					if info.aliases[i] == target then
+						table.remove(info.aliases, i)
+					end
+				end
+			end
+			info.applied = target
+			applyNameProps(plr, target)
+
+			-- on a restore only the old fakes are rewritten; originals stay put
+			local dest = target or info.display
+			local sources = sourcesFor(info, target, target ~= nil)
+			if type(dest) == "string" and dest ~= "" and #sources > 0 then
+				sweepLabels(plr.Character, sources, dest, nil)
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				if pg then
+					sweepLabels(pg, sources, dest, ambiguous)
+				end
+			end
+		end)
+	end
+
+	local function refreshNameSpoof()
+		local ambiguous = buildAmbiguousAliases()
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local target = targetFor(plr)
+			local info = state.orig[plr.UserId]
+			if target ~= nil or (info and info.applied ~= nil) then
+				applyOne(plr, target, ambiguous)
+			end
+		end
+	end
+
+	-- periodic re-assert: the game can reset DisplayName on respawn and re-emit
+	-- nametag labels from it. PlayerGui sweeps run every second tick (cheap).
+	local function tickSpoof(doGui)
+		local ambiguous = buildAmbiguousAliases()
+		local pg = doGui and LocalPlayer:FindFirstChild("PlayerGui") or nil
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local target = targetFor(plr)
+			local info = state.orig[plr.UserId]
+			if target ~= nil then
+				if not info or info.applied ~= target then
+					applyOne(plr, target, ambiguous)
+				else
+					applyNameProps(plr, target)
+					local sources = sourcesFor(info, target, true)
+					sweepLabels(plr.Character, sources, target, nil)
+					if pg then
+						sweepLabels(pg, sources, target, ambiguous)
+					end
+				end
+			elseif info and info.applied ~= nil then
+				applyOne(plr, nil, ambiguous)
+			end
+		end
+	end
+
+	function setNameSpoof(which, raw)
+		local v = spoofTrim(raw)
+		if which == "me" then
+			state.selfName = v
+		else
+			state.othersName = v
+		end
+		refreshNameSpoof()
+		if refreshNameUi then
+			pcall(refreshNameUi)
+		end
+	end
+
+	local function installNameChat()
+		if state.chatHooked then
+			return
+		end
+		pcall(function()
+			if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+				return
+			end
+			state.prevIncoming = TextChatService.OnIncomingMessage
+			TextChatService.OnIncomingMessage = function(message)
+				local props = nil
+				local prev = state.prevIncoming
+				if type(prev) == "function" then
+					local okp, p = pcall(prev, message)
+					if okp and typeof(p) == "TextChatMessageProperties" then
+						props = p
+					end
+				end
+				local src = message and message.TextSource
+				local plr = src and spoofPlayerByUid(src.UserId)
+				local fake = nil
+				if plr then
+					fake = targetFor(plr)
+				end
+				if fake then
+					if not props then
+						props = Instance.new("TextChatMessageProperties")
+					end
+					props.PrefixText = fake .. ":"
+				end
+				return props
+			end
+			state.chatHooked = true
+		end)
+	end
+
+	local function restoreNameChat()
+		if not state.chatHooked then
+			return
+		end
+		pcall(function()
+			if type(state.prevIncoming) == "function" then
+				TextChatService.OnIncomingMessage = state.prevIncoming
+			else
+				TextChatService.OnIncomingMessage = nil
+			end
+		end)
+		state.chatHooked = false
+		state.prevIncoming = nil
+	end
+
+	local function hookSpoofPlayer(plr)
+		local ok, conn = pcall(function()
+			return plr.CharacterAdded:Connect(function()
+				task.defer(function()
+					if spoofAlive and plr.Parent then
+						pcall(refreshNameSpoof)
+					end
+				end)
+			end)
+		end)
+		if ok and conn then
+			table.insert(spoofConns, conn)
+		end
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		hookSpoofPlayer(plr)
+	end
+	pcall(function()
+		table.insert(spoofConns, Players.PlayerAdded:Connect(function(plr)
+			-- capture the real name before an active others-spoof touches it
+			pcall(origOf, plr)
+			hookSpoofPlayer(plr)
+			task.defer(function()
+				if spoofAlive then
+					pcall(refreshNameSpoof)
+				end
+			end)
+		end))
+	end)
+
+	local nameApi = {}
+
+	function unloadNameSpoof()
+		spoofAlive = false
+		state.selfName = nil
+		state.othersName = nil
+		pcall(refreshNameSpoof)
+		restoreNameChat()
+		for _, c in ipairs(spoofConns) do
+			pcall(function()
+				c:Disconnect()
+			end)
+		end
+		spoofConns = {}
+		if getgenv().hsaim_names == nameApi then
+			getgenv().hsaim_names = nil
+		end
+	end
+
+	function nameApi.setSelf(raw)
+		setNameSpoof("me", raw)
+		return state.selfName
+	end
+	function nameApi.setOthers(raw)
+		setNameSpoof("others", raw)
+		return state.othersName
+	end
+	function nameApi.clearSelf()
+		setNameSpoof("me", nil)
+	end
+	function nameApi.clearOthers()
+		setNameSpoof("others", nil)
+	end
+	function nameApi.clear()
+		setNameSpoof("me", nil)
+		setNameSpoof("others", nil)
+	end
+	function nameApi.get()
+		return state.selfName, state.othersName
+	end
+	getgenv().hsaim_names = nameApi
+
+	function spoofNameFor(plr)
+		local ok, uid = pcall(function()
+			return plr.UserId
+		end)
+		if not ok or type(uid) ~= "number" then
+			return nil
+		end
+		local info = state.orig[uid]
+		if info and type(info.applied) == "string" and info.applied ~= "" then
+			return info.applied
+		end
+		return nil
+	end
+
+	installNameChat()
+
+	task.spawn(function()
+		local tick = 0
+		while spoofAlive do
+			if state.selfName ~= nil or state.othersName ~= nil then
+				tick = tick + 1
+				pcall(tickSpoof, tick % 2 == 0)
+			end
+			task.wait(SPOOF_TICK)
+		end
+	end)
+end
+
+-- name spoofer bridge: our own spoof wins, then hsname.lua's
+-- getgenv().hsname_display, then the replicated name
 local function displayNameFor(plr)
+	local own = spoofNameFor(plr)
+	if own then
+		return own
+	end
 	local hook = getgenv().hsname_display
 	if type(hook) == "function" then
 		local ok, n = pcall(hook, plr)
@@ -1130,7 +1624,6 @@ local function displayNameFor(plr)
 	end
 	return plr.Name
 end
-
 local function makeEsp(plr, char, head)
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_cham"
@@ -1772,6 +2265,7 @@ local function buildMenu()
 		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
 	end
 	menuSG = sg
+	spoofMenuSG = sg
 
 	local main = make("Frame", {
 		Name = "Main",
@@ -1829,21 +2323,83 @@ local function buildMenu()
 		sg.Enabled = false
 	end)
 
-	local content = make("ScrollingFrame", {
-		Name = "Content",
-		Size = UDim2.new(1, -20, 1, -40),
-		Position = UDim2.new(0, 10, 0, 34),
+	-- tab strip: aim (existing rows) + names (local-only name spoofer)
+	local tabBar = make("Frame", {
+		Name = "Tabs",
+		Size = UDim2.new(1, -20, 0, 24),
+		Position = UDim2.new(0, 10, 0, 33),
 		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 3,
-		ScrollBarImageColor3 = OFF,
 	}, main)
 	make("UIListLayout", {
-		Padding = UDim.new(0, 8),
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
 		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, content)
+	}, tabBar)
+
+	local pages = {}
+	local tabButtons = {}
+
+	local function addTab(key, label)
+		local btn = make("TextButton", {
+			Name = "tab_" .. key,
+			LayoutOrder = #tabButtons + 1,
+			Size = UDim2.new(0, 58, 1, 0),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = label,
+			TextColor3 = DIM,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, tabBar)
+		make("UICorner", { CornerRadius = UDim.new(0, 5) }, btn)
+		tabButtons[key] = btn
+		return btn
+	end
+
+	local function addPage(key)
+		local page = make("ScrollingFrame", {
+			Name = "Page_" .. key,
+			Size = UDim2.new(1, -20, 1, -66),
+			Position = UDim2.new(0, 10, 0, 60),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = OFF,
+			Visible = false,
+		}, main)
+		make("UIListLayout", {
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, page)
+		pages[key] = page
+		return page
+	end
+
+	local function selectTab(key)
+		for k, page in pairs(pages) do
+			page.Visible = (k == key)
+		end
+		for k, btn in pairs(tabButtons) do
+			local on = (k == key)
+			btn.BackgroundColor3 = on and ACCENT or ROWBG
+			btn.TextColor3 = on and Color3.fromRGB(10, 10, 12) or DIM
+		end
+	end
+
+	local aimTabBtn = addTab("aim", "aim")
+	local namesTabBtn = addTab("names", "names")
+	local content = addPage("aim")
+	local namesPage = addPage("names")
+	aimTabBtn.MouseButton1Click:Connect(function()
+		selectTab("aim")
+	end)
+	namesTabBtn.MouseButton1Click:Connect(function()
+		selectTab("names")
+	end)
+	selectTab("aim")
 
 	-- drag
 	local function beginDrag(input)
@@ -2327,6 +2883,111 @@ local function buildMenu()
 			getgenv().hsaim_unload()
 		end
 	end)
+
+	-- names page: two fields, one for your character, one for everyone else
+	local function addNameField(title, placeholder, which)
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 72), BackgroundTransparency = 1 }, namesPage)
+		make("TextLabel", {
+			Size = UDim2.new(1, -8, 0, 20),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = title,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local box = make("TextBox", {
+			Size = UDim2.new(1, -68, 0, 28),
+			Position = UDim2.new(0, 4, 0, 22),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = placeholder,
+			PlaceholderColor3 = DIM,
+			ClearTextOnFocus = false,
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		make("UIPadding", {
+			PaddingLeft = UDim.new(0, 6),
+			PaddingRight = UDim.new(0, 6),
+		}, box)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, box)
+		local clearBtn = make("TextButton", {
+			Size = UDim2.new(0, 54, 0, 28),
+			Position = UDim2.new(1, -58, 0, 22),
+			BackgroundColor3 = OFF,
+			BorderSizePixel = 0,
+			Text = "clear",
+			TextColor3 = DIM,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, clearBtn)
+		box.FocusLost:Connect(function()
+			setNameSpoof(which, box.Text)
+			-- empty box, blank entry and "off" all mean: no spoof
+			if which == "me" then
+				box.Text = spoofState.selfName or ""
+			else
+				box.Text = spoofState.othersName or ""
+			end
+		end)
+		clearBtn.MouseButton1Click:Connect(function()
+			setNameSpoof(which, nil)
+			box.Text = ""
+			box:ReleaseFocus()
+		end)
+		return box
+	end
+
+	local selfBox = addNameField("my character name", "type a name, enter to apply", "me")
+	local othersBox = addNameField("everyone else's name", "one name for all other players", "others")
+
+	local statusLbl = make("TextLabel", {
+		Size = UDim2.new(1, -8, 0, 40),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = DIM,
+		TextSize = 11,
+		Font = Enum.Font.Code,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+	}, namesPage)
+
+	local clearBothBtn = make("TextButton", {
+		Size = UDim2.new(1, -4, 0, 28),
+		BackgroundColor3 = OFF,
+		BorderSizePixel = 0,
+		Text = "clear both names",
+		TextColor3 = TEXT,
+		TextSize = 13,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, namesPage)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, clearBothBtn)
+	clearBothBtn.MouseButton1Click:Connect(function()
+		setNameSpoof("me", nil)
+		setNameSpoof("others", nil)
+		selfBox.Text = ""
+		othersBox.Text = ""
+	end)
+
+	refreshNameUi = function()
+		local me = spoofState.selfName or "off"
+		local others = spoofState.othersName or "off"
+		statusLbl.Text = string.format(
+			"local only, nothing leaves this client\nme: %s   others: %s\nchange it as often as you like, original is restored on clear",
+			me,
+			others
+		)
+	end
+	refreshNameUi()
 end
 
 local okMenu = pcall(buildMenu)
@@ -3212,6 +3873,7 @@ unload = function()
 	saveConfig()
 	clearShotDebug()
 	restoreHooks()
+	pcall(unloadNameSpoof)
 
 	aiming = false
 	toggled = false
@@ -3411,4 +4073,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v58 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v59 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
