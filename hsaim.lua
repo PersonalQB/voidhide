@@ -352,7 +352,7 @@ end
 -- Shot debug overlay: every shot-like Raycast that reaches the hook draws a
 -- line from its origin to the returned hit point and, when the hit belongs to
 -- a Humanoid, tracks HP so the damage the game actually applied is shown.
-local SHOT_DEBUG_LIFE = 1.5 -- seconds a line stays on screen
+local SHOT_DEBUG_LIFE = 10 -- seconds a line stays on screen (mobile can't read 1.5s)
 local SHOT_DEBUG_MAX = 8
 local SHOT_REMOTE_WINDOW = 0.5 -- a shot ray and the fire remote must land within this of each other
 local shotDebug = {}
@@ -4248,4 +4248,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v63 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v64 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

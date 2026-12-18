@@ -2,13 +2,13 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v63` debug shots record/draw diagnostics + label `Size` fix; v62 dump showed match hit d=0.000 dot=1.0000 committed=58 lines=0)
+Last reviewed: 2026-12-17 (`v64` debug shot lines live 10s instead of 1.5s so mobile can read/dump)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v63`** (print `[hsaim] v63 loaded ...`).
-- **GitHub `main` raw serves: `v62`** — v63 is LOCAL ONLY, not pushed.
-- **Loadstring is NOT up to date with local code — say push to publish v63.**
+- **Local `hsaim.lua` version: `v64`** (print `[hsaim] v64 loaded ...`).
+- **GitHub `main` raw serves: `v63`** — v64 is LOCAL ONLY, not pushed.
+- **Loadstring is NOT up to date with local code — say push to publish v64.**
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=60"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -215,6 +215,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — Debug shot lines were unreadable on mobile at 1.5s life; `SHOT_DEBUG_LIFE` now 10s (max 8 live lines still). Version `v64` (local only until pushed).
 - **2026-12-17** — v62 dump ruled out the matcher: `debugshots: ... committed=58 ... shotremote=WeaponRemotes.Fire fireAgo=68.03 match=hit d=0.000 dot=1.0000 cand=6`. Pairing works; failure is in record/draw (or debug toggle/overlay lifetime). v63: damage label had no `Size` (clipped to 0×0) → `label.Size = UDim2.fromOffset(360, 18)` and `Visible = false` until projected; shot line gets initial `Size` + hidden until projected; `commitPending` now captures `pcall(recordShot)` error into `shotRecordInfo` (`made=N live=N` / `err ...` / `off`) and `render` captures `pcall(updateShotDebug)` errors (`draw ...`); F8 `debugshots:` prints `rec=`. Version `v63` (local only until pushed).
 - **2026-12-17** — Debug shots still drew nothing live in v61 (user report after shooting). Same origin float can differ beyond 0.02 between dump print (1 decimal) and runtime; `SHOT_ORIGIN_EPS` now `0.1`. Added diagnostics so one F8 read separates match failure from draw failure: `commitShotMatch` stores `shotMatchInfo` (`hit d= dot=` / `miss cand= d= dot= min` / `no-vec-args`), F8 `debugshots:` prints `match=` and `cand=`, and `shotremote=` shows the last remote that passed `isShotRemote` (so a missed `WeaponRemotes.Fire` shows as `none`/other while `remote=` still shows the last raw fire remote). No other behavior change. Version `v62` (local only until pushed).
 - **2026-12-17** — Debug shots exact match from the measured shot path (v61, LOCAL, not pushed). `hsshotdump` on Hoodside: shot remote is `Ugc.ReplicatedStorage.WeaponRemotes.Fire` (`WeaponController:365`, `FireServer(argc=4)` = `[V3 origin, V3 dir, unixMs, {...}]`), fired ~1 ms AFTER the shot's `ReplicatedStorage.Shared.Hitbox:75` `workspace:Raycast`, which uses the exact same origin variable and direction (`252`-stud dir in the sample, not the ambient 900 ray); raw shot returned `hit nil` when the aim missed. Noise identified: `WeaponRemotes.Track`/`.Aim` at ~30-60/s, `WeaponRemotes.Select`, `Presence:17` `Remotes.Event("here")` every ~1s, constant 900-stud `Hitbox:75` ray, `StrafeLegs:175` ground probe, camera `Popper:275` zoom rays. Fixes: `bufferShot` stores `dir` into a 6-deep `shotCandidates` ring; `commitShotMatch` (run on every recognized fire remote when arg[1]/arg[2] are Vector3) matches origin within `SHOT_ORIGIN_EPS = 0.02` and manual dir dot ≥ `SHOT_DIR_DOT = 0.99` (no `:Dot` namecall inside the hook), commits that candidate via deferred `recordShot`, keeping the 0.5s symmetric window as fallback for other games; toggling Debug Shots off clears candidates; `isShotRemote` now accepts `WeaponRemotes.Fire` explicitly and requires `argc == 0` for bare `Event`/`WeaponEvent`/`Remotes` children so the Presence ping / Track / Aim never arm the window. Syntax luaparser ok; top-level locals within 200. Version `v61` (local only until pushed).
