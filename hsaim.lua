@@ -1161,22 +1161,16 @@ do
 		return v
 	end
 
-	-- single-pass replace of every source name with `to` (plain find, names can
-	-- hold magic chars). Longest match wins at a position and the emitted `to`
-	-- is never rescanned, so a short original like "Me" cannot re-match inside
-	-- the fake "Me20" and grow it into "Me2020...".
-	local function replaceMany(text, sources, to)
-		if type(text) ~= "string" or text == "" or type(to) ~= "string" or to == "" or #sources == 0 then
+	-- single-pass replace: pats is a list of { token } sorted longest first,
+	-- map[token] = dest (or false when dropped). Plain find (names can hold
+	-- magic chars); at each position the earliest, then longest whole token
+	-- wins, and the written dest is never rescanned, so original "Me" cannot
+	-- re-match inside fake "Me20". Current dests are in the plan mapping to
+	-- themselves, which protects an existing fake from being re-expanded.
+	local function replaceMany(text, pats, map)
+		if type(text) ~= "string" or text == "" or #pats == 0 then
 			return text
 		end
-		-- `to` is a candidate too: an existing fake like "Me1" must be consumed
-		-- whole instead of letting the original "Me" re-match its prefix and
-		-- grow it into "Me11" on the next re-assert
-		local pats = {}
-		for i = 1, #sources do
-			pats[i] = sources[i]
-		end
-		pats[#pats + 1] = to
 		-- whole-token matches only (neighbors not [%w_]): a short fake like "e"
 		-- or a prefix name like "Bob" must not rewrite "hello" or "Bobby"
 		local out, pos, n = {}, 1, #text
@@ -1196,21 +1190,25 @@ do
 			return true
 		end
 		while pos <= n do
-			local bestS, bestE
-			for _, s in ipairs(pats) do
-				local init = pos
-				while true do
-					local a, b = string.find(text, s, init, true)
-					if not a then
-						break
-					end
-					if tokenAt(a, b) then
-						if not bestS or a < bestS or (a == bestS and b > bestE) then
-							bestS, bestE = a, b
+			local bestS, bestE, bestTo
+			for _, p in ipairs(pats) do
+				local s = p[1]
+				local to = map[s]
+				if to then
+					local init = pos
+					while true do
+						local a, b = string.find(text, s, init, true)
+						if not a then
+							break
 						end
-						break
+						if tokenAt(a, b) then
+							if not bestS or a < bestS or (a == bestS and b > bestE) then
+								bestS, bestE, bestTo = a, b, to
+							end
+							break
+						end
+						init = a + 1
 					end
-					init = a + 1
 				end
 			end
 			if not bestS then
@@ -1219,7 +1217,7 @@ do
 			if bestS > pos then
 				out[#out + 1] = string.sub(text, pos, bestS - 1)
 			end
-			out[#out + 1] = to
+			out[#out + 1] = bestTo
 			pos = bestE + 1
 		end
 		if #out == 0 then
@@ -1317,8 +1315,9 @@ do
 		return ambiguous
 	end
 
-	local function sweepLabels(root, sources, to, ambiguous)
-		if not root or type(to) ~= "string" or to == "" or #sources == 0 then
+	-- one GetDescendants walk per root, labels rewritten with a pats/map plan
+	local function sweepPlan(root, pats, map)
+		if not root or #pats == 0 then
 			return
 		end
 		local ok, list = pcall(function()
@@ -1335,16 +1334,7 @@ do
 						return d.Text
 					end)
 					if okT and type(t) == "string" and t ~= "" then
-						local use = sources
-						if ambiguous then
-							use = {}
-							for _, s in ipairs(sources) do
-								if not ambiguous[s] then
-									use[#use + 1] = s
-								end
-							end
-						end
-						local nt = replaceMany(t, use, to)
+						local nt = replaceMany(t, pats, map)
 						if nt ~= t then
 							pcall(function()
 								d.Text = nt
@@ -1354,6 +1344,88 @@ do
 				end
 			end
 		end
+	end
+
+	-- one player's character labels: sources -> to, with `to` protected
+	local function sweepRoot(root, sources, to)
+		if not root or type(to) ~= "string" or to == "" or #sources == 0 then
+			return
+		end
+		local map, pats = {}, {}
+		map[to] = to
+		pats[1] = { to }
+		for _, s in ipairs(sources) do
+			if type(s) == "string" and s ~= "" and map[s] == nil then
+				map[s] = to
+				pats[#pats + 1] = { s }
+			end
+		end
+		table.sort(pats, function(a, b)
+			return #a[1] > #b[1]
+		end)
+		sweepPlan(root, pats, map)
+	end
+
+	-- ONE PlayerGui walk for every spoofed player. The old code walked the
+	-- whole PlayerGui once per spoofed player per tick; with everyone spoofed
+	-- that was N full walks every 0.7s and the game hitched about once a
+	-- second on mobile. Now it is a single traversal with a combined plan.
+	-- includeRestored: also rewrite old fakes of players just restored this
+	-- call (their info.applied is already nil by the time sweepGui runs)
+	local function sweepGui(ambiguous, includeRestored)
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if not pg then
+			return
+		end
+		local function active(info, target)
+			if target ~= nil or info.applied ~= nil then
+				return true
+			end
+			return includeRestored == true and #info.aliases > 0
+		end
+		local map, pats, dests = {}, {}, {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local info = state.orig[plr.UserId]
+			if info then
+				local target = targetFor(plr)
+				local dest = target or info.display
+				if type(dest) == "string" and dest ~= "" and active(info, target) then
+					dests[dest] = true
+				end
+			end
+		end
+		-- current destinations are protected tokens: they beat source prefixes
+		for d in pairs(dests) do
+			map[d] = d
+			pats[#pats + 1] = { d }
+		end
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local info = state.orig[plr.UserId]
+			if info then
+				local target = targetFor(plr)
+				local dest = target or info.display
+				if type(dest) == "string" and dest ~= "" and active(info, target) then
+					for _, s in ipairs(sourcesFor(info, target, target ~= nil)) do
+						if not dests[s] and not (ambiguous and ambiguous[s]) then
+							local cur = map[s]
+							if cur == nil then
+								map[s] = dest
+								pats[#pats + 1] = { s }
+							elseif cur ~= dest then
+								map[s] = false -- owners disagree: leave shared UI alone
+							end
+						end
+					end
+				end
+			end
+		end
+		if #pats == 0 then
+			return
+		end
+		table.sort(pats, function(a, b)
+			return #a[1] > #b[1]
+		end)
+		sweepPlan(pg, pats, map)
 	end
 
 	local function applyNameProps(plr, target)
@@ -1371,8 +1443,9 @@ do
 		end
 	end
 
-	-- full pass for one player on a spoof change: bookkeeping + props + labels
-	local function applyOne(plr, target, ambiguous)
+	-- full pass for one player on a spoof change: bookkeeping + props + char
+	-- labels (PlayerGui is swept once for everyone afterwards by sweepGui)
+	local function applyOne(plr, target)
 		pcall(function()
 			local info = origOf(plr)
 			local prev = info.applied
@@ -1398,48 +1471,52 @@ do
 			local dest = target or info.display
 			local sources = sourcesFor(info, target, target ~= nil)
 			if type(dest) == "string" and dest ~= "" and #sources > 0 then
-				sweepLabels(plr.Character, sources, dest, nil)
-				local pg = LocalPlayer:FindFirstChild("PlayerGui")
-				if pg then
-					sweepLabels(pg, sources, dest, ambiguous)
-				end
+				sweepRoot(plr.Character, sources, dest)
 			end
 		end)
 	end
 
 	local function refreshNameSpoof()
+		-- ambiguous must be built before applyOne mutates info.applied
 		local ambiguous = buildAmbiguousAliases()
+		local any = false
 		for _, plr in ipairs(Players:GetPlayers()) do
 			local target = targetFor(plr)
 			local info = state.orig[plr.UserId]
 			if target ~= nil or (info and info.applied ~= nil) then
-				applyOne(plr, target, ambiguous)
+				applyOne(plr, target)
+				any = true
 			end
+		end
+		if any then
+			sweepGui(ambiguous, true)
 		end
 	end
 
 	-- periodic re-assert: the game can reset DisplayName on respawn and re-emit
-	-- nametag labels from it. PlayerGui sweeps run every second tick (cheap).
+	-- nametag labels from it. Character labels are small; PlayerGui gets ONE
+	-- combined walk every second tick.
 	local function tickSpoof(doGui)
-		local ambiguous = buildAmbiguousAliases()
-		local pg = doGui and LocalPlayer:FindFirstChild("PlayerGui") or nil
+		local any, restored = false, false
 		for _, plr in ipairs(Players:GetPlayers()) do
 			local target = targetFor(plr)
 			local info = state.orig[plr.UserId]
 			if target ~= nil then
+				any = true
 				if not info or info.applied ~= target then
-					applyOne(plr, target, ambiguous)
+					applyOne(plr, target)
 				else
 					applyNameProps(plr, target)
-					local sources = sourcesFor(info, target, true)
-					sweepLabels(plr.Character, sources, target, nil)
-					if pg then
-						sweepLabels(pg, sources, target, ambiguous)
-					end
+					sweepRoot(plr.Character, sourcesFor(info, target, true), target)
 				end
 			elseif info and info.applied ~= nil then
-				applyOne(plr, nil, ambiguous)
+				any = true
+				restored = true
+				applyOne(plr, nil)
 			end
+		end
+		if doGui and any then
+			sweepGui(buildAmbiguousAliases(), restored)
 		end
 	end
 
@@ -4073,4 +4150,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v59 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v60 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, symmetric fire-remote window), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
