@@ -362,6 +362,7 @@ local pendingShot = nil
 local lastFireRemoteName = "none"
 local lastShotRemoteName = "none" -- last remote that passed isShotRemote
 local lastFireAt = -1e9 -- clock of the last shot remote, either side of the ray
+local lastFireConsumed = true -- that remote already produced its one tracer
 local shotDebugCommitted = 0
 -- Measured shot pair (hsshotdump, Hoodside): the real fire remote is
 -- WeaponRemotes.Fire(origin, dir, timestamp, {...}) and the shot's own ray is
@@ -393,7 +394,7 @@ local function clearShotDebug()
 	end
 end
 
-local SHOT_LINE_THICKNESS = 0.12 -- studs; thin 3D neon tracer
+local SHOT_LINE_THICKNESS = 0.08 -- studs; thin 3D tracer
 
 local function recordShot(origin, hitPos, inst)
 	if not (CONFIG.DebugShots and typeof(origin) == "Vector3" and typeof(hitPos) == "Vector3") then
@@ -446,9 +447,9 @@ local function recordShot(origin, hitPos, inst)
 	part.CanTouch = false
 	part.CastShadow = false
 	part.Massless = true
-	part.Material = Enum.Material.Neon
+	part.Material = Enum.Material.SmoothPlastic
 	part.Color = color
-	part.Transparency = 0.15
+	part.Transparency = 0.2
 	part.Size = Vector3.new(SHOT_LINE_THICKNESS, SHOT_LINE_THICKNESS, dist)
 	part.CFrame = CFrame.lookAt(origin + (hitPos - origin) * 0.5, hitPos)
 	part.Parent = workspace
@@ -523,11 +524,31 @@ end
 local function commitShotIfFresh()
 	local p = pendingShot
 	if not p then
-		return
+		return false
 	end
 	if math.abs(os.clock() - lastFireAt) > SHOT_REMOTE_WINDOW then
+		return false
+	end
+	commitPending(p)
+	return true
+end
+
+-- Remote-first game: the fire remote arrived before its ray, so commit when
+-- that ray is buffered. Only an UNCONSUMED fire may do this once; otherwise
+-- every ambient shot-like ray for the next 0.5s after a Fire became its own
+-- tracer (one trigger pull showed a fan of lines).
+local function commitRayIfPendingFire()
+	if lastFireConsumed then
 		return
 	end
+	local p = pendingShot
+	if not p then
+		return
+	end
+	if os.clock() - lastFireAt > SHOT_REMOTE_WINDOW then
+		return
+	end
+	lastFireConsumed = true
 	commitPending(p)
 end
 
@@ -3852,10 +3873,12 @@ do
 					if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
 						matched = commitShotMatch(a1, a2)
 					end
-					-- only use the loose window when the exact pair did not commit,
-					-- otherwise one shot draws two tracers
-					if not matched then
-						commitShotIfFresh()
+					-- one fire remote -> at most one tracer. Exact pair first;
+					-- only an unmatched remote arms the loose window fallback.
+					if matched then
+						lastFireConsumed = true
+					else
+						lastFireConsumed = commitShotIfFresh()
 					end
 				end
 			end
@@ -3871,7 +3894,7 @@ do
 						local res = oldNamecall(self, ...)
 						if res then
 							bufferShot(origin, dir, res.Position, res.Instance)
-							commitShotIfFresh()
+							commitRayIfPendingFire()
 						end
 						return res
 					end
@@ -3910,7 +3933,7 @@ do
 								local own = oldNamecall(self, ...)
 								if CONFIG.DebugShots and own then
 									bufferShot(origin, dir, own.Position, own.Instance)
-									commitShotIfFresh()
+									commitRayIfPendingFire()
 								end
 								return own
 							end
@@ -3920,7 +3943,7 @@ do
 							end
 							if CONFIG.DebugShots then
 								bufferShot(origin, dir, res.Position, inst)
-								commitShotIfFresh()
+								commitRayIfPendingFire()
 							end
 							return res
 						end
@@ -4262,4 +4285,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v66 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v67 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

@@ -2,13 +2,13 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-17 (`v66` debug shots draw one simple 3D neon tracer part + billboard per shot; exact match no longer double-commits through the window fallback)
+Last reviewed: 2026-12-17 (`v67` fix fan of tracers after one shot: remote arms one commit, ray-time fallback consumes it once; thinner matte tracer)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v66`** (print `[hsaim] v66 loaded ...`).
-- **GitHub `main` raw serves: `v65`** — v66 is LOCAL ONLY, not pushed.
-- **Loadstring is NOT up to date with local code — say push to publish v66.**
+- **Local `hsaim.lua` version: `v67`** (print `[hsaim] v67 loaded ...`).
+- **GitHub `main` raw serves: `v66`** — v67 is LOCAL ONLY, not pushed.
+- **Loadstring is NOT up to date with local code — say push to publish v67.**
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=60"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -215,6 +215,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-17** — v66 live showed a fan of tracers and `dmg 0 hp 84>84` labels after one shot. Cause of the fan: after one `WeaponRemotes.Fire`, `commitShotIfFresh()` ran from every buffered ray for the next 0.5s, so each silent-aim redirected/ambient ray got its own tracer. v67: added `lastFireConsumed`; a recognized `Fire` matches once (exact match sets consumed; else `commitShotIfFresh` returns whether it committed and sets consumed), ray branches call `commitRayIfPendingFire()` which commits at most once for an unconsumed remote-first fire and never reuses a consumed one. Also tracer `SHOT_LINE_THICKNESS` 0.12→0.08 and material Neon→SmoothPlastic (less glow/bloom). Version `v67` (local only until pushed). Screenshot also showed `dmg 0` — if target HP truly doesn't drop in-game, silent aim's redirect is client-ray only while the server trusts `WeaponRemotes.Fire(origin,dir,...)`; next step would be rewriting the Fire args to the silent target.
 - **2026-12-17** — Debug shots finally drew live in v65, but one shot gave multiple screen lines and they looked buggy. Two fixes in v66: (1) exact `commitShotMatch` success no longer falls through into `commitShotIfFresh`, so the loose 0.5s window cannot commit a second pending shot for the same remote; (2) tracers are now simple 3D geometry: an anchored, `CanQuery=false`/`CanCollide=false`/`CanTouch=false` neon Part from origin to hitPos (`Size = 0.12 x 0.12 x dist`, midpoint `CFrame.lookAt`), with a `BillboardGui` damage label on an Attachment at the hit end; fades via Part.Transparency/TextTransparency over 10s and destroys itself. No more screen-space `WorldToViewportPoint` Frame lines. Version `v66` (local only until pushed).
 - **2026-12-17** — v63/v64 dump showed the real failure: `rec=err The current thread cannot access 'Instance' (lacking capability Plugin)`. `commitPending` used `task.defer` from inside the hooked `__namecall` thread, so the deferred thread ran with restricted identity and `Instance.new("Frame")` in `recordShot` was denied. v65: `commitPending` pushes the shot onto `shotQueue`; `updateShotDebug` (main render loop, executor capability — same thread that already builds ESP) drains it and calls `recordShot` there; toggling off clears the queue; same `rec=` diagnostic. Version `v65` (local only until pushed).
 - **2026-12-17** — Debug shot lines were unreadable on mobile at 1.5s life; `SHOT_DEBUG_LIFE` now 10s (max 8 live lines still). Version `v64` (local only until pushed).
