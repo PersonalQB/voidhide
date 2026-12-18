@@ -36,7 +36,7 @@ Timeline recorder for the shot path. Unlike `hsprobe` (counters + samples), it w
 
 ```
 hsshotdump report
-hook=true events=27 dropped=0 rays=412 shotRays=9 fires=11
+hook=true events=27 dropped=0 rays=412 shotRays=9 loggedRays=9 quietRays=403 fires=11
 mark 1: player @ t=4.120
 [m1] t=  4.881 dt=0.761 FIRE Remotes.Event FireServer argc=0
       args []
@@ -52,7 +52,7 @@ mark 1: player @ t=4.120
 - Reads the real signature: remote path/args, call order, `dt`, ray filter params, emitting script line.
 - Bounded: 320-event ring, `MAX_ARGS 4`, paths capped at 5 parent hops, stack capped at 3 frames.
 - Hook path is namecall-free (property reads and plain functions only), so `oldNamecall` is never clobbered — the v56 bug class cannot happen here.
-- Ray noise filtered: only `|unit.Y| < 0.95` or origin within 15 studs of the camera is stored; the rest is only counted (`rays=` vs `shotRays=`).
+- Ray noise filtered twice: only `|unit.Y| < 0.95` or origin within 15 studs of the camera becomes a candidate, and a candidate is only kept when it lands within 0.45s of a remote fire (48-ray rolling pre-buffer flushed on fire, 0.45s post-fire window). Everything else is just counted (`shotRays=` / `loggedRays=` / `quietRays=`), so ambient per-frame rays cannot flood the event ring.
 - Restores `__namecall` on unload (`hookmetamethod` replace-back, raw metatable fallback).
 
 ## Bad / known issues

@@ -20,7 +20,9 @@ local MAX_EVENTS = 320 -- ring size; oldest dropped first
 local MAX_ARGS = 4 -- args shown per remote fire
 local MAX_PATH_UP = 5 -- parent hops in instance paths
 local RAY_SHOT_UNIT_Y = 0.95 -- |unit.Y| below this counts as shot-shaped
-local RAY_NEAR_CAMERA = 15 -- studs; rays born near the camera are logged too
+local RAY_NEAR_CAMERA = 15 -- studs; rays born near the camera count as shot-shaped too
+local RAY_FIRE_WINDOW = 0.45 -- a shot-shaped ray is kept only this close to a remote fire
+local RAY_PRE_BUF = 48 -- shot-shaped rays held briefly until a fire arrives
 local STACK_DEPTH = 7
 
 local LocalPlayer = Players.LocalPlayer
@@ -128,7 +130,11 @@ local events = {}
 local evDropped = 0
 local rayTotal = 0
 local rayShot = 0
+local rayLogged = 0
+local rayQuiet = 0
 local fireTotal = 0
+local rayBuf = {} -- buffered shot-shaped rays waiting for a fire remote
+local postFireUntil = -1 -- keep rays that land right after a fire
 local startClock = os.clock()
 local lastEventAt = startClock
 
@@ -149,6 +155,29 @@ local function push(at, ev)
 	events[#events + 1] = ev
 end
 
+local function bufferRay(at, ev)
+	rayBuf[#rayBuf + 1] = { at = at, ev = ev }
+	if #rayBuf > RAY_PRE_BUF then
+		table.remove(rayBuf, 1)
+		rayQuiet = rayQuiet + 1
+	end
+end
+
+-- push buffered rays that sit within the window before a fire, in order,
+-- and drop the rest so ambient rays never fill the event ring
+local function flushRaysBefore(at)
+	for i = 1, #rayBuf do
+		local r = rayBuf[i]
+		if at - r.at <= RAY_FIRE_WINDOW then
+			rayLogged = rayLogged + 1
+			push(r.at, r.ev)
+		else
+			rayQuiet = rayQuiet + 1
+		end
+	end
+	rayBuf = {}
+end
+
 ------------------------------------------------------------------------------
 -- hooks
 ------------------------------------------------------------------------------
@@ -165,8 +194,10 @@ local function namecallHook(self, ...)
 			for i = 1, math.min(argc, MAX_ARGS) do
 				args[i] = fmtArg((select(i, ...)))
 			end
+			local at = os.clock()
 			fireTotal = fireTotal + 1
-			push(os.clock(), {
+			flushRaysBefore(at)
+			push(at, {
 				kind = "FIRE",
 				label = method,
 				target = pathOf(self, MAX_PATH_UP),
@@ -174,6 +205,7 @@ local function namecallHook(self, ...)
 				text = table.concat(args, ", "),
 				stack = stackOf(),
 			})
+			postFireUntil = at + RAY_FIRE_WINDOW
 		end
 	elseif not restoring and method == "Raycast" and self == workspace then
 		local origin, dir, params = ...
@@ -200,13 +232,19 @@ local function namecallHook(self, ...)
 					local dist = typeof(hp) == "Vector3" and (hp - origin).Magnitude or -1
 					hit = string.format("%s @ %s d=%.1f", pathOf(res.Instance, 4), fmtArg(hp), dist)
 				end
-				push(at, {
+				local ev = {
 					kind = "RAY",
 					label = string.format("y=%.2f |d|=%.1f cam=%.1f %s", unitY, mag, camDist, paramsText(params)),
 					target = fmtArg(origin) .. " -> " .. fmtArg(dir),
 					hit = hit,
 					stack = stackOf(5),
-				})
+				}
+				if at <= postFireUntil then
+					rayLogged = rayLogged + 1
+					push(at, ev)
+				else
+					bufferRay(at, ev)
+				end
 				return res
 			end
 		end
@@ -224,13 +262,20 @@ local function namecallHook(self, ...)
 					if part ~= nil then
 						hit = string.format("%s @ %s", pathOf(part, 4), fmtArg(pos))
 					end
-					push(at, {
+					local ev = {
 						kind = "RAY",
 						label = string.format("%s y=%.2f", method, unitY),
 						target = fmtArg(ray.Origin) .. " -> " .. fmtArg(ray.Direction),
 						hit = hit,
 						stack = stackOf(5),
-					})
+					}
+					rayShot = rayShot + 1
+					if at <= postFireUntil then
+						rayLogged = rayLogged + 1
+						push(at, ev)
+					else
+						bufferRay(at, ev)
+					end
 					return part, pos
 				end
 			end
@@ -280,8 +325,8 @@ end
 local function buildReport()
 	local out = { "hsshotdump report" }
 	table.insert(out, string.format(
-		"hook=%s events=%d dropped=%d rays=%d shotRays=%d fires=%d",
-		tostring(hooked), #events, evDropped, rayTotal, rayShot, fireTotal
+		"hook=%s events=%d dropped=%d rays=%d shotRays=%d loggedRays=%d quietRays=%d fires=%d",
+		tostring(hooked), #events, evDropped, rayTotal, rayShot, rayLogged, rayQuiet, fireTotal
 	))
 	if #marks == 0 then
 		table.insert(out, "marks: none (events are all under mark 0 / idle)")
@@ -381,7 +426,7 @@ local function refreshUi()
 		bodyLabel.Text = table.concat(lines, "\n")
 	end
 	if statusLabel then
-		statusLabel.Text = string.format("mark: %s  ev=%d fire=%d ray=%d", currentMark, #events, fireTotal, rayShot)
+		statusLabel.Text = string.format("mark: %s  ev=%d fire=%d ray=%d quiet=%d", currentMark, #events, fireTotal, rayLogged, rayQuiet)
 	end
 end
 
@@ -401,6 +446,10 @@ local function clearTimeline()
 	evDropped = 0
 	rayTotal = 0
 	rayShot = 0
+	rayLogged = 0
+	rayQuiet = 0
+	rayBuf = {}
+	postFireUntil = -1
 	fireTotal = 0
 	currentMarkId = 0
 	currentMark = "idle"
