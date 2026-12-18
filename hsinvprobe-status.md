@@ -2,12 +2,12 @@
 
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=2"))()`
-Status: **pushed to `main` in `b787c5c`** — raw verified serving v2 (28692 bytes, `[hsinvprobe] v2 loaded` present).
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=3"))()`
+Status: **v3** — auto-replaces an older loaded instance (v1/v2 used to no-op with `already loaded`, which is why the second report was still v1).
 
 ## What it is
 
-Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v2 additions after the first report:
+Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v3: if `getgenv().hsinvprobe_loaded` is set, the new load calls the previous instance's `getgenv().hsinvprobe_unload()` and continues, instead of returning `already loaded` and leaving the stale panel on screen. v2 additions after the first report:
 
 - **`Remotes.Request` treated as the op protocol**: every `InvokeServer`/`FireServer` on a remote whose leaf is `Request` gets up to 24 arg samples and 12 return samples (full formatter: tables 4 deep, 20 keys/entries, strings 100 chars), an aggregated op list (`args[1]` -> count), and the first caller stack frames (`debug.info` `"sl"`, 3 frames).
 - **Active-GUI snapshot fixed**: only instances whose whole Visible chain up to an `Enabled` ScreenGui is true are collected, so hidden HUD labels no longer eat the cap; every active ScreenGui is listed with its descendant count; labels include their instance `Name`; visible GUI instance attributes are captured (slot/item data often sits in attributes on frames); `TextLabel`/`TextButton`/`TextBox` text capped at 250 rows, GUI attrs at 60, 6000-descendant walk.
@@ -29,6 +29,16 @@ Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsai
 - `ReplicatedStorage` top-level: `Shared`, `GlockAssets`, `WeaponAssets`, `MeleeAssets`, `GoodsModels`, `CarBodies`, `Remotes`, `WeaponModels`, `WeaponRemotes`, `MeleeModels`, `ToolModels` (`cana_*`, `diablito*`, ...), `FishModels`, `LaundryLook`, `DefaultChatSystemChatEvents`, `MapData`.
 - `WeaponRemotes` children: `Track`, `Spin`, `AimSync`, `Select`, `Hurt`, `Reload`, `ShotFx`, `HitBlocked`, `HitConfirm`, `Fire`, ...
 - UI is Spanish: modal menu `MainMenu` (`🎒 MOCHILA`, `TRABAJOS`, `TIENDA`, `CREW`, ...), hotbar in `Hud` (slots `1`..`4`, `Puños`, `×5`, `Monstro`, `+2`), `HudTop` money, `Waypoints`, etc. v1 snapshot had zero `MOCHILA` labels (taken 12s after the drop, with the panel closed, and the 80-label cap was eaten by always-on HUD).
+
+## Second report (still v1 output, 2026-12-17)
+
+Tells that the panel is still old v1: body line says `open inventory + equip item, then copy`; v2+ says `open MOCHILA, keep it open, tap copy`. Load v3 by running the loadstring again (it now replaces the old instance itself) and check the print says `[hsinvprobe] v3 loaded`.
+
+The copied report had v1's `flow:` line and no `active ScreenGuis:` / `GUI instance attrs:` sections: the old v1 instance was still loaded, so the v2 loadstring hit `already loaded` and returned. Content still useful:
+
+- `Request:InvokeServer("inv.equip", {from="b3"})` -> `{ok=true}`. Slots are `e1..` (hotbar) and `b1..` (bag/backpack); `from="b3"` = backpack slot 3.
+- MOCHILA lives under ScreenGui **`Screens`**: labels `🎒 MOCHILA`, `5/14` (used/capacity), counts `×5`, `×2`, `+1`, ` 50`, and the empty-selection hint `No llevas nada encima` ("you're not carrying anything on you"). Item names are not plain TextLabel text — likely ImageLabels/ViewportFrames + attributes, which v2's GUI attr dump / instance names and active-screen list cover.
+- Still no inventory in Player attributes, no Backpack tools, no ChildAdded/AttributeChanged during the run.
 
 ## What v2 should answer
 

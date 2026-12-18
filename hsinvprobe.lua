@@ -12,8 +12,15 @@ local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
 
 if getgenv().hsinvprobe_loaded then
-	warn("[hsinvprobe] already loaded")
-	return
+	-- a fresh load must replace the old instance, not silently no-op (that left
+	-- players copying from a stale v1/v2 panel after loading a newer file)
+	local oldUnload = getgenv().hsinvprobe_unload
+	if type(oldUnload) == "function" then
+		pcall(oldUnload)
+	else
+		warn("[hsinvprobe] already loaded")
+		return
+	end
 end
 getgenv().hsinvprobe_loaded = true
 
@@ -1100,7 +1107,7 @@ task.spawn(function()
 	end
 end)
 
-print("[hsinvprobe] v2 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
+print("[hsinvprobe] v3 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
 if not hooked then
 	print("[hsinvprobe] namecall hook failed; remote args/returns will be empty, snapshot still works")
 end
