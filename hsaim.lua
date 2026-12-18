@@ -1,7 +1,7 @@
 -- hsaim.lua
 -- hoodside aim assist + esp + local-only name spoofer :: executor localscript
 -- hold RMB to aim at the nearest visible player inside the fov ring
--- RSHIFT menu (aim / names tabs), END unload
+-- RSHIFT menu (aim / names / inv tabs), END unload
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -2580,13 +2580,18 @@ local function buildMenu()
 
 	local aimTabBtn = addTab("aim", "aim")
 	local namesTabBtn = addTab("names", "names")
+	local invTabBtn = addTab("inv", "inv")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
+	local invPage = addPage("inv")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
 	end)
 	namesTabBtn.MouseButton1Click:Connect(function()
 		selectTab("names")
+	end)
+	invTabBtn.MouseButton1Click:Connect(function()
+		selectTab("inv")
 	end)
 	selectTab("aim")
 
@@ -3179,6 +3184,394 @@ local function buildMenu()
 		)
 	end
 	refreshNameUi()
+
+	-- inventory viewer: tools the client can actually see (own backpack, held
+	-- tools, other players' replicated backpacks) plus any custom item folder a
+	-- game puts on the Player. Server-only inventories simply show nothing.
+	local INV_REFRESH = 1.0 -- seconds between scans while the tab is open
+	local INV_MAX_PLAYERS = 24
+	local INV_SHOW_ITEMS = 10 -- per player; the rest collapses into "+N more"
+	local INV_CONTAINERS = {
+		inventory = true,
+		items = true,
+		bag = true,
+		backpack = true,
+		storage = true,
+		loadout = true,
+		weapons = true,
+		arsenal = true,
+		stash = true,
+		hotbar = true,
+	}
+	local INV_ATTRS = {
+		amount = true,
+		count = true,
+		qty = true,
+		quantity = true,
+		ammo = true,
+		clip = true,
+		mag = true,
+		magazine = true,
+		rarity = true,
+		tier = true,
+		level = true,
+		value = true,
+		price = true,
+		weight = true,
+		damage = true,
+		stack = true,
+		equipped = true,
+	}
+
+	local function invAttrText(inst)
+		local out = {}
+		local ok, attrs = pcall(function()
+			return inst:GetAttributes()
+		end)
+		if ok and type(attrs) == "table" then
+			for k, v in pairs(attrs) do
+				local key = string.lower(tostring(k))
+				local vt = type(v)
+				if INV_ATTRS[key] and (vt == "number" or vt == "string" or vt == "boolean") then
+					out[#out + 1] = tostring(k) .. " " .. tostring(v)
+				end
+			end
+		end
+		table.sort(out)
+		if #out == 0 then
+			return ""
+		end
+		if #out > 3 then
+			out = { out[1], out[2], out[3] }
+		end
+		return " [" .. table.concat(out, ", ") .. "]"
+	end
+
+	local function invValueText(inst)
+		local ok, v = pcall(function()
+			if inst:IsA("StringValue") or inst:IsA("NumberValue") or inst:IsA("IntValue") then
+				return inst.Value
+			end
+			return nil
+		end)
+		if ok and v ~= nil and tostring(v) ~= "" then
+			return " = " .. tostring(v)
+		end
+		return ""
+	end
+
+	-- Collects one player's visible items into a name-keyed table. Duplicate
+	-- tools of the same name merge into one row with a count.
+	local function invCollect(plr)
+		local items, order, seen = {}, {}, {}
+		local function add(inst, held)
+			if not inst or seen[inst] then
+				return
+			end
+			seen[inst] = true
+			local name = inst.Name
+			if name == "" then
+				name = inst.ClassName
+			end
+			local rec = items[name]
+			if not rec then
+				rec = {
+					name = name,
+					count = 0,
+					held = false,
+					extra = invAttrText(inst) .. invValueText(inst),
+				}
+				items[name] = rec
+				order[#order + 1] = rec
+			end
+			rec.count = rec.count + 1
+			if held then
+				rec.held = true
+			end
+		end
+		local function addChildren(root, held, custom)
+			if not root then
+				return
+			end
+			local ok, kids = pcall(function()
+				return root:GetChildren()
+			end)
+			if not ok or type(kids) ~= "table" then
+				return
+			end
+			for _, ch in ipairs(kids) do
+				if ch:IsA("Tool") then
+					add(ch, held)
+				elseif custom and (
+					ch:IsA("StringValue")
+					or ch:IsA("NumberValue")
+					or ch:IsA("IntValue")
+					or ch:IsA("BoolValue")
+					or ch:IsA("Configuration")
+					or ch:IsA("Folder")
+				) then
+					add(ch, false)
+				end
+			end
+		end
+
+		addChildren(plr:FindFirstChild("Backpack"), false, false)
+		addChildren(plr.Character, true, false)
+
+		-- custom inventory folders some games put directly on the Player
+		local ok, kids = pcall(function()
+			return plr:GetChildren()
+		end)
+		if ok and type(kids) == "table" then
+			for _, ch in ipairs(kids) do
+				if
+					ch.Name ~= "Backpack"
+					and INV_CONTAINERS[string.lower(ch.Name)]
+					and (ch:IsA("Folder") or ch:IsA("Configuration"))
+				then
+					addChildren(ch, false, true)
+				end
+			end
+		end
+
+		table.sort(order, function(a, b)
+			return string.lower(a.name) < string.lower(b.name)
+		end)
+		return order
+	end
+
+	local function invLabelFor(plr)
+		local ok, name = pcall(displayNameFor, plr)
+		if ok and type(name) == "string" and name ~= "" then
+			return name
+		end
+		return plr.Name
+	end
+
+	local invStatus = make("TextLabel", {
+		Name = "InvStatus",
+		LayoutOrder = 1,
+		Size = UDim2.new(1, -4, 0, 30),
+		BackgroundTransparency = 1,
+		Text = "inventory: waiting",
+		TextColor3 = DIM,
+		TextSize = 11,
+		Font = Enum.Font.Code,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+	}, invPage)
+
+	local invBar = make("Frame", {
+		Name = "InvBar",
+		LayoutOrder = 2,
+		Size = UDim2.new(1, -4, 0, 28),
+		BackgroundTransparency = 1,
+	}, invPage)
+	local invRefreshBtn = make("TextButton", {
+		Size = UDim2.new(0, 88, 1, 0),
+		BackgroundColor3 = ROWBG,
+		BorderSizePixel = 0,
+		Text = "refresh",
+		TextColor3 = TEXT,
+		TextSize = 12,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, invBar)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, invRefreshBtn)
+	local invCopyBtn = make("TextButton", {
+		Size = UDim2.new(0, 88, 1, 0),
+		Position = UDim2.new(0, 94, 0, 0),
+		BackgroundColor3 = OFF,
+		BorderSizePixel = 0,
+		Text = "copy list",
+		TextColor3 = TEXT,
+		TextSize = 12,
+		Font = Enum.Font.Code,
+		AutoButtonColor = false,
+	}, invBar)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, invCopyBtn)
+
+	local invRows = {}
+	local invSig = ""
+	local invLastText = ""
+
+	local function invClearRows()
+		for _, r in ipairs(invRows) do
+			if r and r.Parent then
+				r:Destroy()
+			end
+		end
+		invRows = {}
+	end
+
+	local function invAddRow(text, color, height)
+		local lbl = make("TextLabel", {
+			LayoutOrder = 100 + #invRows,
+			Size = UDim2.new(1, -4, 0, height or 16),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = color,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, invPage)
+		invRows[#invRows + 1] = lbl
+	end
+
+	local function invRefresh()
+		local groups = {}
+		local players = Players:GetPlayers()
+		local sorted = {}
+		for _, p in ipairs(players) do
+			sorted[#sorted + 1] = p
+			if #sorted >= INV_MAX_PLAYERS then
+				break
+			end
+		end
+		table.sort(sorted, function(a, b)
+			if a == LocalPlayer then
+				return true
+			end
+			if b == LocalPlayer then
+				return false
+			end
+			return string.lower(a.Name) < string.lower(b.Name)
+		end)
+
+		local total = 0
+		local sigParts = {}
+		for _, plr in ipairs(sorted) do
+			local items = invCollect(plr)
+			local count = 0
+			sigParts[#sigParts + 1] = plr.Name .. "|" .. #items
+			for _, rec in ipairs(items) do
+				count = count + rec.count
+				sigParts[#sigParts + 1] = plr.Name
+					.. "|"
+					.. rec.name
+					.. "|"
+					.. rec.count
+					.. "|"
+					.. rec.extra
+					.. "|"
+					.. tostring(rec.held)
+			end
+			total = total + count
+			local head = invLabelFor(plr)
+			if plr == LocalPlayer then
+				head = head .. "  [you]"
+			end
+			groups[#groups + 1] = { head = true, text = string.format("%s  (%d)", head, #items) }
+			if #items == 0 then
+				groups[#groups + 1] = { text = "  no tools replicated", dim = true }
+			else
+				local cap = math.min(#items, INV_SHOW_ITEMS)
+				for i = 1, cap do
+					local rec = items[i]
+					local suffix = rec.held and "  (held)" or ""
+					local times = rec.count > 1 and (" x" .. rec.count) or ""
+					groups[#groups + 1] = { text = "  " .. rec.name .. times .. rec.extra .. suffix }
+				end
+				if #items > cap then
+					groups[#groups + 1] = { text = string.format("  +%d more", #items - cap), dim = true }
+				end
+			end
+		end
+
+		local sig = table.concat(sigParts, ";")
+		if #sorted == 0 then
+			groups[#groups + 1] = { text = "  no players", dim = true }
+		end
+		if total == 0 and #sorted > 0 then
+			groups[#groups + 1] = {
+				text = "  nothing replicated - this game may keep inventory server-side",
+				dim = true,
+			}
+		end
+
+		invStatus.Text = string.format(
+			"visible tools only - local backpack, held tools, other players' replicated backpacks\n%d players, %d items - auto %gs",
+			#sorted,
+			total,
+			INV_REFRESH
+		)
+
+		local textLines = {}
+		for _, g in ipairs(groups) do
+			textLines[#textLines + 1] = g.text
+		end
+		invLastText = table.concat(textLines, "\n")
+
+		if sig ~= invSig then
+			invSig = sig
+			invClearRows()
+			for _, g in ipairs(groups) do
+				if g.head then
+					invAddRow(g.text, ACCENT, 18)
+				elseif g.dim then
+					invAddRow(g.text, OFF, 16)
+				else
+					invAddRow(g.text, TEXT, 16)
+				end
+			end
+		end
+	end
+
+	local function invCopy()
+		local txt = invLastText
+		if type(txt) ~= "string" or txt == "" then
+			return "empty"
+		end
+		local fns = {}
+		if type(setclipboard) == "function" then
+			fns[#fns + 1] = setclipboard
+		end
+		if type(toclipboard) == "function" then
+			fns[#fns + 1] = toclipboard
+		end
+		if type(writeclipboard) == "function" then
+			fns[#fns + 1] = writeclipboard
+		end
+		for _, fn in ipairs(fns) do
+			if pcall(fn, txt) then
+				return "copied"
+			end
+		end
+		return "no clipboard"
+	end
+
+	invRefreshBtn.MouseButton1Click:Connect(function()
+		pcall(invRefresh)
+	end)
+	invCopyBtn.MouseButton1Click:Connect(function()
+		local res = invCopy()
+		invCopyBtn.Text = res
+		task.delay(1.2, function()
+			if invCopyBtn and invCopyBtn.Parent then
+				invCopyBtn.Text = "copy list"
+			end
+		end)
+	end)
+	invTabBtn.MouseButton1Click:Connect(function()
+		pcall(invRefresh)
+	end)
+
+	getgenv().hsaim_inv = { refresh = invRefresh, page = invPage }
+
+	task.spawn(function()
+		while invPage and invPage.Parent and menuSG and menuSG.Parent do
+			task.wait(INV_REFRESH)
+			if invPage.Visible then
+				pcall(invRefresh)
+			end
+		end
+		local api = getgenv().hsaim_inv
+		if type(api) == "table" and api.page == invPage then
+			getgenv().hsaim_inv = nil
+		end
+	end)
 end
 
 local okMenu = pcall(buildMenu)
@@ -4285,4 +4678,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v67 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v68 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and visible-tool inventory viewer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
