@@ -2,74 +2,58 @@
 
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
-Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=1"))()`
-Status: **pushed to `main` in `62f0484`** — raw verified serving v1.
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=2"))()`
+Status: **v2 local only — not pushed** until the user says push. (`main` still serves v1 from commit `62f0484`.)
 
 ## What it is
 
-Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated` confirms it lives server-side). Does not decompile anything: wraps `__namecall`, records `FireServer` / `InvokeServer` calls (path, method, args, per-path counts, first/last time) and the `InvokeServer` return values, while you open your inventory and equip/switch items. Also snapshots the client-visible places an inventory copy could live:
+Runtime probe for Hoodside's inventory, which is not replicated as `Tool`s (hsaim v68 `inv` tab shows `no tools replicated`). Does not decompile anything. v2 additions after the first report:
 
-- `LocalPlayer` children, attributes, `CollectionService` tags
-- `Backpack` and `Character` children
-- `ReplicatedStorage` children + deep look into top-level names matching inventory-ish words
-- visible `PlayerGui` `TextLabel`/`TextButton`/`TextBox` texts grouped by `ScreenGui` (so an item list rendered in UI shows up even if the data store is hidden)
-- live `Instance.AttributeChanged` and `ChildAdded` logs on Player / Character / Backpack
+- **`Remotes.Request` treated as the op protocol**: every `InvokeServer`/`FireServer` on a remote whose leaf is `Request` gets up to 24 arg samples and 12 return samples (full formatter: tables 4 deep, 20 keys/entries, strings 100 chars), an aggregated op list (`args[1]` -> count), and the first caller stack frames (`debug.info` `"sl"`, 3 frames).
+- **Active-GUI snapshot fixed**: only instances whose whole Visible chain up to an `Enabled` ScreenGui is true are collected, so hidden HUD labels no longer eat the cap; every active ScreenGui is listed with its descendant count; labels include their instance `Name`; visible GUI instance attributes are captured (slot/item data often sits in attributes on frames); `TextLabel`/`TextButton`/`TextBox` text capped at 250 rows, GUI attrs at 60, 6000-descendant walk.
+- Still snapshots `LocalPlayer` children/attributes/tags, `Backpack`, `Character`, `ReplicatedStorage` children + inventory-ish folders, live `AttributeChanged`/`ChildAdded` logs.
 
 ## Use
 
-1. Load `hsinvprobe.lua`.
-2. In game: open your inventory, then switch/equip an item (and pick up / buy something if you can).
-3. Tap `copy` (also writes `hsinvprobe.txt` if `writefile` exists) and paste the report.
-4. `snap` forces an immediate snapshot; `close` hides the panel; `END` unloads and restores the hook.
+1. Load `hsinvprobe.lua` (v2).
+2. In game: open **MOCHILA** and leave it open; while open use/move/drop an item if possible.
+3. Tap `copy` **while MOCHILA is still open** (copy takes a fresh snapshot first, then builds the report and writes `hsinvprobe.txt`).
+4. Paste the report.
 
-Panel does not need the game paused; snapshots auto-refresh every 2.5s while loaded.
+`snap` forces a snapshot without copying; `close` hides the panel; `END` unloads and restores the hook (only if ours is still the top `__namecall` wrapper).
 
-## Report format
+## First Hoodside result (v1 report, 2026-12-17)
 
-```
-hsinvprobe report
-remotes=12 inventory-ish=5 dropped=0 noise=340 attrsChanged=2 childrenAdded=1
-flow: open inventory in game, equip/switch an item, snap, copy
+- Inventory remote protocol: **`Ugc.ReplicatedStorage.Remotes.Request:InvokeServer(op, payload)`**. Observed: `["inv.drop", {from="e2"}]` -> `{ok=true}`. Weapon equip uses `WeaponRemotes.Select` (`["e3"]` equip, `[]` unequip) + `Char.WeaponId="glock"`, `Player.HeldSlot="e3"` attributes and a `Weapon:Model` child under `Character`. Opening inventory did not fire a `Request` in that session.
+- No `Tool`s in `Backpack` / `Character`; Player attributes had no inventory (`BoostEnds`, `BoostX`, `CombatUntil`, `HomeDoor`, `HomeId`, `InCity`, `Loaded`, `ProtectedUntil`, `RepLevel`, `Zone`).
+- `ReplicatedStorage` top-level: `Shared`, `GlockAssets`, `WeaponAssets`, `MeleeAssets`, `GoodsModels`, `CarBodies`, `Remotes`, `WeaponModels`, `WeaponRemotes`, `MeleeModels`, `ToolModels` (`cana_*`, `diablito*`, ...), `FishModels`, `LaundryLook`, `DefaultChatSystemChatEvents`, `MapData`.
+- `WeaponRemotes` children: `Track`, `Spin`, `AimSync`, `Select`, `Hurt`, `Reload`, `ShotFx`, `HitBlocked`, `HitConfirm`, `Fire`, ...
+- UI is Spanish: modal menu `MainMenu` (`🎒 MOCHILA`, `TRABAJOS`, `TIENDA`, `CREW`, ...), hotbar in `Hud` (slots `1`..`4`, `Puños`, `×5`, `Monstro`, `+2`), `HudTop` money, `Waypoints`, etc. v1 snapshot had zero `MOCHILA` labels (taken 12s after the drop, with the panel closed, and the 80-label cap was eaten by always-on HUD).
 
-== remotes (inventory-ish first, then by first seen)
-  ReplicatedStorage.Inventory.Get  x3  t=1.2..9.4
-     t=9.4 InvokeServer [{"...":...}]
-     t=9.4 ret={items={...}, slots={...}}
-...
-== live changes
-  t=9.1 attr Player Inventory={"...":...}
-  t=9.2 Char + ItemModel:Model
-== snapshot t=9.5
-  Player children: ...
-  Player attrs: ...
-  RS candidate ...
-  PlayerGui visible texts=14 (showing 14)
-     [InventoryGui] TextLabel: AK-47
-...
-```
+## What v2 should answer
+
+- Op names and payload shapes for inventory read/browse/use/move (`inv.*`) and the caller script:line (`at ...`).
+- Whether the inventory screen's contents are `TextLabel`s, `ImageLabel`s with attributes, or nothing textual — the active-GUI label/attr dump taken while MOCHILA is open.
+- If no read op ever fires and the UI has no readable text/attrs, the next step is a different source (UI scraping by slot images, or hooking the `Request` response for `inv.*` during a reload/rejoin).
 
 ## Good
 
-- Forward FIRST, then record: the hook never changes what the game's remote call returns or when it returns (`InvokeServer` preserves all return values via `table.pack`/`table.unpack`), and recording is wrapped in `pcall` so a formatter bug cannot break `FireServer`.
-- Recorder is namecall-free (path = `.Parent`/`.Name` property walk, formatter = `typeof`/properties/table pairs), so it cannot clobber the thread namecall method.
-- `Track`/`Aim`/`Ping`/`Heartbeat` remote leaves are counted only (`noise=`), never sampled; caps: 80 distinct remotes, 6/2 arg samples, 5/2 return samples, 40 attribute/child log entries, 80 UI labels, 4000 descendant walk.
-- If another hook (hsaim) wraps on top, unload only restores `__namecall` when ours is still the top wrapper, so the chain is not broken.
-- Report capped at 16k chars; copy tries `setclipboard`/`toclipboard`/`writeclipboard`.
+- Forward FIRST, then record: the hook never changes what the game's remote call returns or when it returns (`InvokeServer` preserves all return values via `table.pack`/`table.unpack`); recording is `pcall`'d so a formatter bug cannot break `FireServer`.
+- Recorder is namecall-free (path = `.Parent`/`.Name` property walk, formatter = `typeof`/properties/table pairs, stack = `debug.info`), so it cannot clobber the thread namecall method.
+- `Track`/`Aim`/`Ping`/`Heartbeat` remote leaves are counted only (`noise=`), never sampled; caps: 80 distinct remotes, 24/6/2 arg samples, 12/5/2 return samples, 40 attribute/child log entries, 24 active screens, 250 UI labels, 60 GUI attrs, 6000 descendant walk per snapshot (every 2.5s).
+- Only UI-class instances (`Frame`, `ImageLabel`, `ImageButton`, `TextLabel`, `TextButton`, `TextBox`, `ViewportFrame`, `ScrollingFrame`, `CanvasGroup`) are attribute-scanned, max 900 reads per snapshot.
+- Unload only restores `__namecall` when ours is still the top wrapper, so a nested hsaim hook is not broken.
+- Report capped at 24k chars; copy tries `setclipboard`/`toclipboard`/`writeclipboard`.
 
 ## Bad / known issues
 
 - Only `FireServer`/`InvokeServer` are hooked. Server→client pushes (`RemoteEvent.OnClientEvent` / `RemoteFunction.OnClientInvoke`) and `GetAttribute` reads are not intercepted; a game that pushes inventory only via `OnClientEvent` will show only its UI texts / attribute changes, not the payload.
-- Inventory data read from `ModuleScript`s or `_G`/shared tables is not visible to the probe; only replication containers and rendered UI labels are.
-- `PlayerGui` snapshot only records currently visible text; an inventory UI that keeps labels `Visible=false` while closed shows nothing (open it before `copy`).
-- Attribute snapshot key readback uses string keys only; Roblox attribute names are always strings so that is fine.
+- Inventory data held in `ModuleScript` memory / `_G` / private locals is invisible; only replication containers, remote traffic and rendered UI are captured.
+- `ops` aggregates `args[1]` for every remote with a string first arg (e.g. `WeaponRemotes.Select` shows `e3 x1`); read Request rows for `inv.*`.
+- GUI attrs scan skips non-UI classes and hidden instances; a slot stored in a hidden template or a `Folder` inside PlayerGui is not dumped.
 - `attrLog` connections from old characters stay connected after respawn (harmless, capped log).
-- `Instance.AttributeChanged` does not fire for attributes set before load and not re-set later; the snapshot attrs line covers current values.
 - Needs `getrawmetatable` + `setreadonly` + `getnamecallmethod`; without them `hook=false`, remote section stays empty and only the snapshot works.
-- If hsaim is loaded, both wrap `__namecall`; that is fine while both are loaded, but unload hsaim first if you want the probe's hook definitely back on top.
-
-## Next step
-
-Read the report, find which remote returns the inventory (or which container holds it), then extend hsaim's `inv` tab with a reader for that source (RemoteFunction call on refresh, attribute/container scan) instead of guessing folder names.
+- If hsaim is loaded, both wrap `__namecall`; fine while both are loaded, but unload hsaim first if you want the probe's hook definitely back on top.
 
 ## Notes
 

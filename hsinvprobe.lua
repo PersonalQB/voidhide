@@ -23,10 +23,14 @@ local CONFIG = {
 	MaxOtherSamples = 2, -- arg samples for everything else
 	MaxKeyReturns = 5, -- InvokeServer return samples for inventory-ish remotes
 	MaxOtherReturns = 2,
-	ReportMax = 16000, -- chars; mobile clipboard / paste friendly
+	RequestSamples = 24, -- Remotes.Request carries the op protocol ("inv.drop" ...)
+	RequestReturns = 12,
+	ReportMax = 24000, -- chars; mobile clipboard / paste friendly
 	LogMax = 40, -- attribute / child-added ring
-	LabelMax = 80, -- visible PlayerGui text rows
-	DescMax = 4000, -- PlayerGui descendant walk cap
+	LabelMax = 250, -- visible PlayerGui text rows
+	ScreensMax = 24, -- active ScreenGuis listed
+	GuiAttrMax = 60, -- attributes on active GUI descendants
+	DescMax = 6000, -- PlayerGui descendant walk cap
 	SnapEvery = 2.5, -- seconds between automatic snapshots
 	Round = 2,
 }
@@ -142,8 +146,8 @@ local function fmtVal(v, depth, seen)
 	depth = depth or 0
 	local t = typeof and typeof(v) or type(v)
 	if t == "string" then
-		if #v > 60 then
-			return string.format("%q..(%d chars)", v:sub(1, 60), #v)
+		if #v > 100 then
+			return string.format("%q..(%d chars)", v:sub(1, 100), #v)
 		end
 		return string.format("%q", v)
 	elseif t == "number" then
@@ -161,7 +165,7 @@ local function fmtVal(v, depth, seen)
 		local ok, p = pcall(safePath, v)
 		return ok and p or (v.ClassName .. "?")
 	elseif t == "table" then
-		if depth >= 3 then
+		if depth >= 4 then
 			return "{...}"
 		end
 		if type(seen) ~= "table" then
@@ -175,7 +179,7 @@ local function fmtVal(v, depth, seen)
 		local n = 0
 		for k, val in pairs(v) do
 			n = n + 1
-			if n > 12 then
+			if n > 20 then
 				parts[#parts + 1] = "..."
 				break
 			end
@@ -198,7 +202,7 @@ local function fmtArgs(args, maxN)
 	local n = 0
 	for i = 1, #args do
 		n = n + 1
-		if n > (maxN or 6) then
+		if n > (maxN or 8) then
 			parts[#parts + 1] = "..."
 			break
 		end
@@ -206,6 +210,25 @@ local function fmtArgs(args, maxN)
 		parts[#parts + 1] = ok and s or "?"
 	end
 	return "[" .. table.concat(parts, ", ") .. "]"
+end
+
+-- first few caller frames, so an inventory op points at the script that sent it
+local function stackInfo()
+	if type(debug) ~= "table" or type(debug.info) ~= "function" then
+		return ""
+	end
+	local parts = {}
+	for lvl = 3, 7 do
+		local ok, src, line = pcall(debug.info, lvl, "sl")
+		if not ok or src == nil then
+			break
+		end
+		parts[#parts + 1] = tostring(src) .. ":" .. tostring(line)
+		if #parts >= 3 then
+			break
+		end
+	end
+	return table.concat(parts, " < ")
 end
 
 local function looksInventory(low)
@@ -227,27 +250,31 @@ local invCount = 0
 local remoteDropped = 0
 local noiseCount = 0
 
-local function recordRemote(path, method, args, res)
+local function recordRemote(path, method, args, res, stk)
 	local low = string.lower(path)
 	local leaf = low:match("([^%.]+)$") or low
 	if NOISE_LEAF[leaf] then
 		noiseCount = noiseCount + 1
 		return
 	end
+	local req = (leaf == "request")
 	local rec = remotes[path]
 	if not rec then
 		if #remoteOrder >= CONFIG.MaxRemotes then
 			remoteDropped = remoteDropped + 1
 			return
 		end
-		local key = looksInventory(low)
+		local key = looksInventory(low) or req
 		rec = {
 			path = path,
 			low = low,
 			key = key,
+			req = req,
 			count = 0,
 			samples = {},
 			returns = {},
+			ops = {},
+			stack = stk or "",
 			first = os.clock() - t0,
 		}
 		remotes[path] = rec
@@ -258,15 +285,39 @@ local function recordRemote(path, method, args, res)
 	end
 	rec.count = rec.count + 1
 	rec.last = os.clock() - t0
-	local sampleCap = rec.key and CONFIG.MaxKeySamples or CONFIG.MaxOtherSamples
+	if rec.stack == "" and stk and stk ~= "" then
+		rec.stack = stk
+	end
+	if args and type(args[1]) == "string" then
+		local op = args[1]
+		if #op > 48 then
+			op = op:sub(1, 48) .. "..."
+		end
+		rec.ops[op] = (rec.ops[op] or 0) + 1
+	end
+	local sampleCap
+	if req then
+		sampleCap = CONFIG.RequestSamples
+	elseif rec.key then
+		sampleCap = CONFIG.MaxKeySamples
+	else
+		sampleCap = CONFIG.MaxOtherSamples
+	end
 	if #rec.samples < sampleCap and args then
-		local ok, s = pcall(fmtArgs, args, 6)
+		local ok, s = pcall(fmtArgs, args, 8)
 		if ok then
 			rec.samples[#rec.samples + 1] = string.format("t=%.2f %s %s", rec.last, method, s)
 		end
 	end
 	if method == "InvokeServer" then
-		local retCap = rec.key and CONFIG.MaxKeyReturns or CONFIG.MaxOtherReturns
+		local retCap
+		if req then
+			retCap = CONFIG.RequestReturns
+		elseif rec.key then
+			retCap = CONFIG.MaxKeyReturns
+		else
+			retCap = CONFIG.MaxOtherReturns
+		end
 		if #rec.returns < retCap then
 			local ok, s = pcall(fmtVal, res, 0, nil)
 			if ok then
@@ -377,6 +428,18 @@ local function describeChildren(root, limit)
 	return out
 end
 
+local GUI_CLASSES = {
+	Frame = true,
+	ImageLabel = true,
+	ImageButton = true,
+	TextLabel = true,
+	TextButton = true,
+	TextBox = true,
+	ViewportFrame = true,
+	ScrollingFrame = true,
+	CanvasGroup = true,
+}
+
 local function underProbe(inst)
 	local cur = inst
 	local hops = 0
@@ -390,17 +453,54 @@ local function underProbe(inst)
 	return false
 end
 
-local function screenNameOf(inst)
+-- the whole Visible chain up to an Enabled ScreenGui must be true
+local function isShown(inst)
 	local cur = inst
 	local hops = 0
-	while cur ~= nil and hops < 8 do
-		if cur.ClassName == "ScreenGui" then
-			return cur.Name
+	local reached = false
+	while cur ~= nil and hops < 12 do
+		local cls = cur.ClassName
+		if cls == "ScreenGui" then
+			reached = true
+			if cur.Enabled == false then
+				return false
+			end
+		elseif cur.Visible == false then
+			return false
 		end
 		cur = cur.Parent
 		hops = hops + 1
 	end
-	return "?"
+	return reached
+end
+
+local function screenOf(inst)
+	local cur = inst
+	local hops = 0
+	while cur ~= nil and hops < 12 do
+		if cur.ClassName == "ScreenGui" then
+			return cur
+		end
+		cur = cur.Parent
+		hops = hops + 1
+	end
+	return nil
+end
+
+local function relPath(inst, top)
+	local parts = {}
+	local cur = inst
+	local hops = 0
+	while cur ~= nil and cur ~= top and hops < 8 do
+		parts[#parts + 1] = cur.Name
+		cur = cur.Parent
+		hops = hops + 1
+	end
+	local out = {}
+	for i = #parts, 1, -1 do
+		out[#out + 1] = parts[i]
+	end
+	return table.concat(out, "/")
 end
 
 local function takeSnap()
@@ -480,31 +580,76 @@ local function takeSnap()
 	end
 
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	snap.screens = {}
+	snap.guiAttrs = {}
 	if pg then
 		local gok, desc = pcall(function()
 			return pg:GetDescendants()
 		end)
 		if gok and type(desc) == "table" then
 			local visited = 0
+			local attrReads = 0
 			for _, d in ipairs(desc) do
 				visited = visited + 1
-				if visited > CONFIG.DescMax or #snap.labels >= CONFIG.LabelMax then
+				if visited > CONFIG.DescMax then
 					break
 				end
 				local cls = d.ClassName
-				if cls == "TextLabel" or cls == "TextButton" or cls == "TextBox" then
-					local txt = d.Text
-					if type(txt) == "string" and #txt > 0 and d.Visible ~= false and not underProbe(d) then
-						txt = txt:gsub("%s+", " ")
-						txt = txt:match("^%s*(.-)%s*$") or ""
-						if #txt > 0 then
-							snap.visibleLabels = snap.visibleLabels + 1
-							if #snap.labels < CONFIG.LabelMax then
-								snap.labels[#snap.labels + 1] = {
-									screen = screenNameOf(d),
-									cls = cls,
-									text = txt:sub(1, 60),
-								}
+				if cls == "ScreenGui" then
+					if d.Enabled ~= false and #snap.screens < CONFIG.ScreensMax then
+						local nok, kids = pcall(function()
+							return d:GetDescendants()
+						end)
+						local ok2, cnt = pcall(function()
+							return #kids
+						end)
+						snap.screens[#snap.screens + 1] = d.Name .. ":" .. (ok2 and tostring(cnt) or "?")
+					end
+				elseif GUI_CLASSES[cls] and not underProbe(d) then
+					local scr = screenOf(d)
+					if scr ~= nil and scr.Enabled ~= false then
+						if cls == "TextLabel" or cls == "TextButton" or cls == "TextBox" then
+							local txt = d.Text
+							if type(txt) == "string" and #txt > 0 and isShown(d) then
+								txt = txt:gsub("%s+", " ")
+								txt = txt:match("^%s*(.-)%s*$") or ""
+								if #txt > 0 then
+									snap.visibleLabels = snap.visibleLabels + 1
+									if #snap.labels < CONFIG.LabelMax then
+										snap.labels[#snap.labels + 1] = {
+											screen = scr.Name,
+											cls = cls,
+											name = d.Name,
+											text = txt:sub(1, 80),
+										}
+									end
+								end
+							end
+						end
+						-- slot/item data is often parked in attributes on frames
+						if #snap.guiAttrs < CONFIG.GuiAttrMax and attrReads < 900 and isShown(d) then
+							attrReads = attrReads + 1
+							local aok, at = pcall(function()
+								return d:GetAttributes()
+							end)
+							if aok and type(at) == "table" and next(at) ~= nil then
+								local parts = {}
+								local n = 0
+								for k, v in pairs(at) do
+									n = n + 1
+									if n > 5 then
+										parts[#parts + 1] = "..."
+										break
+									end
+									parts[#parts + 1] = tostring(k) .. "=" .. fmtVal(v, 0, nil)
+								end
+								snap.guiAttrs[#snap.guiAttrs + 1] = string.format(
+									"[%s] %s %s: %s",
+									scr.Name,
+									cls,
+									relPath(d, scr),
+									table.concat(parts, ", ")
+								)
 							end
 						end
 					end
@@ -537,7 +682,7 @@ local function buildReport()
 		attrChanged,
 		childAdded
 	)
-	out[#out + 1] = "flow: open inventory in game, equip/switch an item, snap, copy"
+	out[#out + 1] = "flow: open MOCHILA, keep it open, tap copy (copy snapshots first); also browse/move/drop an item"
 
 	out[#out + 1] = ""
 	out[#out + 1] = "== remotes (inventory-ish first, then by first seen)"
@@ -551,6 +696,24 @@ local function buildReport()
 	end
 	local function addRec(rec)
 		out[#out + 1] = string.format("  %s  x%d  t=%.1f..%.1f", rec.path, rec.count, rec.first, rec.last or rec.first)
+		if rec.stack and rec.stack ~= "" then
+			out[#out + 1] = "     at " .. rec.stack
+		end
+		if rec.ops then
+			local opKeys = {}
+			for op in pairs(rec.ops) do
+				opKeys[#opKeys + 1] = op
+			end
+			if #opKeys > 0 then
+				table.sort(opKeys)
+				local parts = {}
+				for i = 1, math.min(#opKeys, 16) do
+					local op = opKeys[i]
+					parts[#parts + 1] = op .. " x" .. tostring(rec.ops[op])
+				end
+				out[#out + 1] = "     ops: " .. table.concat(parts, ", ")
+			end
+		end
 		for _, s in ipairs(rec.samples) do
 			out[#out + 1] = "     " .. s
 		end
@@ -605,9 +768,16 @@ local function buildReport()
 				end
 			end
 		end
+		out[#out + 1] = "  active ScreenGuis: " .. (#s.screens > 0 and table.concat(s.screens, ", ") or "none")
 		out[#out + 1] = string.format("  PlayerGui visible texts=%d (showing %d)", s.visibleLabels, #s.labels)
 		for _, l in ipairs(s.labels) do
-			out[#out + 1] = string.format("     [%s] %s: %s", l.screen, l.cls, l.text)
+			out[#out + 1] = string.format("     [%s] %s %s: %s", l.screen, l.cls, l.name, l.text)
+		end
+		if #s.guiAttrs > 0 then
+			out[#out + 1] = "  GUI instance attrs:"
+			for _, line in ipairs(s.guiAttrs) do
+				out[#out + 1] = "     " .. line
+			end
 		end
 	end
 
@@ -662,14 +832,18 @@ local function installHooks()
 					return originalNamecall(self, ...)
 				end
 				local args = { ... }
+				local stk = ""
+				if leaf == "request" or looksInventory(string.lower(path)) then
+					stk = stackInfo()
+				end
 				if method == "InvokeServer" and packFn then
 					-- preserve every return value the remote function hands back
 					local res = packFn(originalNamecall(self, ...))
-					pcall(recordRemote, path, method, args, res[1])
+					pcall(recordRemote, path, method, args, res[1], stk)
 					return unpackFn(res, 1, res.n or #res)
 				end
 				local res = originalNamecall(self, ...)
-				pcall(recordRemote, path, method, args, res)
+				pcall(recordRemote, path, method, args, res, stk)
 				return res
 			end
 		end
@@ -843,7 +1017,7 @@ refreshPreview = function()
 		childAdded,
 		lastSnap and string.format("%.1f", lastSnap.at) or "-"
 	)
-	lines[#lines + 1] = "open inventory + equip item, then copy"
+	lines[#lines + 1] = "open MOCHILA, keep it open, tap copy"
 	lines[#lines + 1] = "last remotes:"
 	local start = math.max(1, #remoteOrder - 4)
 	if #remoteOrder == 0 then
@@ -926,7 +1100,7 @@ task.spawn(function()
 	end
 end)
 
-print("[hsinvprobe] loaded - hook=" .. tostring(hooked) .. ", open inventory + equip an item, tap copy, END unload")
+print("[hsinvprobe] v2 loaded - hook=" .. tostring(hooked) .. ", open MOCHILA, keep it open, tap copy, END unload")
 if not hooked then
 	print("[hsinvprobe] namecall hook failed; remote args/returns will be empty, snapshot still works")
 end
