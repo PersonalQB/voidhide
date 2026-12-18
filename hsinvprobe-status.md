@@ -3,7 +3,7 @@
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=5"))()`
-Status: **v5 — local only, not pushed yet.** v5 adds `RemoteEvent.OnClientEvent` listeners (server→client pushes such as inventory state; generic `Event` buses treated like `Request` with an op list) and a `Screens` GUI node dump (slot frames, image ids, buttons). v4 fixed the snapshot throw; v3 auto-replaced older instances.
+Status: **pushed to `main` in `383c947`** — raw `main/hsinvprobe.lua` verified serving v5 (34824 bytes, `[hsinvprobe] v5 loaded`). v5 adds `RemoteEvent.OnClientEvent` listeners (server→client pushes such as inventory state; generic `Event` buses treated like `Request` with an op list) and a `Screens` GUI node dump (slot frames, image ids, buttons). v4 fixed the snapshot throw; v3 auto-replaced older instances.
 
 ## What it is
 
