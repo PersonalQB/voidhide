@@ -360,6 +360,7 @@ local shotDebug = {}
 -- fires a remote near it (ambient aim/camera/wall rays never do)
 local pendingShot = nil
 local lastFireRemoteName = "none"
+local lastShotRemoteName = "none" -- last remote that passed isShotRemote
 local lastFireAt = -1e9 -- clock of the last shot remote, either side of the ray
 local shotDebugCommitted = 0
 -- Measured shot pair (hsshotdump, Hoodside): the real fire remote is
@@ -367,10 +368,11 @@ local shotDebugCommitted = 0
 -- the Hitbox Raycast 1ms earlier using the SAME origin variable and dir. So
 -- Fire arg[1] matches the pending ray's origin exactly; keep a few recent
 -- candidates so an ambient ray between the two cannot eat the match.
-local SHOT_ORIGIN_EPS = 0.02
+local SHOT_ORIGIN_EPS = 0.1 -- dump printed 1 decimal, so the real floats can differ slightly
 local SHOT_DIR_DOT = 0.99
 local SHOT_CANDIDATES = 6
 local shotCandidates = {}
+local shotMatchInfo = "none" -- last commitShotMatch result for the F8 panel
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -504,22 +506,34 @@ end
 -- math only because :Dot is a namecall and this runs inside __namecall.
 local function commitShotMatch(origin, dir)
 	if typeof(origin) ~= "Vector3" or typeof(dir) ~= "Vector3" then
+		shotMatchInfo = "no-vec-args"
 		return false
 	end
+	local bestD, bestDot = 1e6, -1
 	for i = #shotCandidates, 1, -1 do
 		local p = shotCandidates[i]
-		if p.origin and (p.origin - origin).Magnitude <= SHOT_ORIGIN_EPS then
+		if p.origin then
+			local d = (p.origin - origin).Magnitude
+			local dot = -1
 			local pd = p.dir
 			if typeof(pd) == "Vector3" and pd.Magnitude > 0.001 and dir.Magnitude > 0.001 then
 				local pu, du = pd.Unit, dir.Unit
-				local dot = pu.X * du.X + pu.Y * du.Y + pu.Z * du.Z
-				if dot >= SHOT_DIR_DOT then
-					commitPending(p)
-					return true
-				end
+				dot = pu.X * du.X + pu.Y * du.Y + pu.Z * du.Z
+			end
+			if d < bestD then
+				bestD = d
+			end
+			if dot > bestDot then
+				bestDot = dot
+			end
+			if d <= SHOT_ORIGIN_EPS and dot >= SHOT_DIR_DOT then
+				shotMatchInfo = string.format("hit d=%.3f dot=%.4f", d, dot)
+				commitPending(p)
+				return true
 			end
 		end
 	end
+	shotMatchInfo = string.format("miss cand=%d d=%.3f dot=%.4f", #shotCandidates, bestD >= 1e5 and -1 or bestD, bestDot)
 	return false
 end
 
@@ -3195,7 +3209,7 @@ local function collectDump()
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
 	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
-	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt))
+	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -3805,6 +3819,7 @@ do
 				local a1, a2 = ...
 				lastFireRemoteName = remoteLabel(self)
 				if isShotRemote(self, argc, a1, a2) then
+					lastShotRemoteName = lastFireRemoteName
 					lastFireAt = os.clock()
 					if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
 						commitShotMatch(a1, a2)
@@ -4215,4 +4230,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v61 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v62 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
