@@ -373,6 +373,8 @@ local SHOT_DIR_DOT = 0.99
 local SHOT_CANDIDATES = 6
 local shotCandidates = {}
 local shotMatchInfo = "none" -- last commitShotMatch result for the F8 panel
+local shotRecordInfo = "none" -- last recordShot result/error for the F8 panel
+local shotRecordMade = 0
 
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
@@ -431,14 +433,17 @@ local function recordShot(origin, hitPos, inst)
 	local line = Instance.new("Frame")
 	line.Name = "ShotRay"
 	line.AnchorPoint = Vector2.new(0, 0.5)
+	line.Size = UDim2.fromOffset(1, 2)
 	line.BackgroundColor3 = isCharHit and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 180, 70)
 	line.BackgroundTransparency = 0.15
 	line.BorderSizePixel = 0
 	line.ZIndex = 2
+	line.Visible = false
 	line.Parent = drawGui
 	local label = Instance.new("TextLabel")
 	label.Name = "ShotDmg"
 	label.AnchorPoint = Vector2.new(0, 0.5)
+	label.Size = UDim2.fromOffset(360, 18)
 	label.BackgroundTransparency = 1
 	label.Font = Enum.Font.Code
 	label.TextSize = 12
@@ -448,7 +453,9 @@ local function recordShot(origin, hitPos, inst)
 	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	label.ZIndex = 2
 	label.Text = name
+	label.Visible = false
 	label.Parent = drawGui
+	shotRecordMade = shotRecordMade + 1
 	shotDebug[#shotDebug + 1] = {
 		origin = origin,
 		hitPos = hitPos,
@@ -472,7 +479,14 @@ local function commitPending(p)
 	-- deferred: recordShot does Instance namecalls and would clobber the
 	-- method oldNamecall still needs for the call we are inside of
 	task.defer(function()
-		pcall(recordShot, p.origin, p.hitPos, p.inst)
+		local ok, err = pcall(recordShot, p.origin, p.hitPos, p.inst)
+		if not ok then
+			shotRecordInfo = "err " .. tostring(err)
+		elseif CONFIG.DebugShots then
+			shotRecordInfo = string.format("made=%d live=%d", shotRecordMade, #shotDebug)
+		else
+			shotRecordInfo = "off"
+		end
 	end)
 end
 
@@ -582,6 +596,7 @@ local function updateShotDebug(cam)
 					line.BackgroundTransparency = 1 - 0.85 * fade
 				end
 				local label = e.label
+				label.Visible = sh.Z > 0
 				label.Position = UDim2.fromOffset(bx + 10, by)
 				label.TextTransparency = math.clamp(1 - fade * 1.1, 0, 1)
 				if e.hum and e.hp0 then
@@ -2310,7 +2325,10 @@ local function render(dt)
 	end
 	setMouseHook(CONFIG.SilentAim)
 	-- an overlay error must never abort render mid-frame and leave the camera pinned
-	pcall(updateShotDebug, cam)
+	local okDraw, errDraw = pcall(updateShotDebug, cam)
+	if not okDraw then
+		shotRecordInfo = "draw " .. tostring(errDraw)
+	end
 
 	if hudGui then
 		hudGui.Visible = CONFIG.ShowHUD
@@ -3209,7 +3227,7 @@ local function collectDump()
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
 	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
-	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " cand=", tostring(#shotCandidates))
+	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -4230,4 +4248,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v62 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v63 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names tabs with local-only me + everyone name spoofer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
