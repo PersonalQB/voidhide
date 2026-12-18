@@ -3,7 +3,7 @@
 Working file: `hsinvprobe.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
 Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsinvprobe.lua?v=4"))()`
-Status: **v4** — fixes the v2/v3 snapshot throw (`isShown` read `.Visible` on `PlayerGui`, which has no such property, so every snapshot failed silently in a `pcall` and the report said `snapshot: none yet`). `isShown` now stops at PlayerGui/CoreGui and reads `.Visible` through `pcall`; snapshot errors go through `takeSnapSafe` and are printed as `== snapshot FAILED: ...` instead of being swallowed. v3 auto-replaced older loaded instances (`already loaded` no-op fixed).
+Status: **pushed to `main` in `737f582`** — commit-pinned raw verified serving v4 (29547 bytes, `[hsinvprobe] v4 loaded`). `main` raw CDN was still caching v3 at last check; use `https://raw.githubusercontent.com/PersonalQB/voidhide/737f582/hsinvprobe.lua?v=4` until `main` catches up. v4 fixes the v2/v3 snapshot throw (`isShown` read `.Visible` on `PlayerGui`, which has no such property, so every snapshot failed silently in a `pcall` and the report said `snapshot: none yet`). `isShown` now stops at PlayerGui/CoreGui and reads `.Visible` through `pcall`; snapshot errors go through `takeSnapSafe` and are printed as `== snapshot FAILED: ...` instead of being swallowed. v3 auto-replaced older loaded instances (`already loaded` no-op fixed).
 
 ## What it is
 
