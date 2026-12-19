@@ -3348,6 +3348,156 @@ local function buildMenu()
 		return plr.Name
 	end
 
+	-- Hoodside keeps real inventory server-side and pushes it on
+	-- Remotes.Data.OnClientEvent("carried", {size, e1..e3, backpack={...}}).
+	-- Cache the last push; the generic tool scan is only a fallback for other
+	-- games or before the first carried push arrives.
+	local invCarried = nil
+	local invCarriedAt = 0
+	local invCarriedSeq = 0
+	local invPushConnected = false
+	local invRefresh
+
+	local function invCopyEntry(v)
+		if type(v) ~= "table" then
+			return v
+		end
+		local out = {}
+		for k, val in pairs(v) do
+			local vt = type(val)
+			if vt ~= "table" and vt ~= "function" and vt ~= "userdata" and vt ~= "thread" then
+				out[k] = val
+			end
+		end
+		return out
+	end
+
+	local function invEntryIsItem(v)
+		return type(v) == "table" and (v.key ~= nil or v.id ~= nil or v.kind ~= nil)
+	end
+
+	local function invOnCarried(payload)
+		local fresh = { backpack = {} }
+		local sz = tonumber(payload.size)
+		fresh.size = sz and sz > 0 and sz or 14
+		for k, v in pairs(payload) do
+			if k ~= "backpack" then
+				if type(v) == "table" then
+					fresh[k] = invCopyEntry(v)
+				else
+					local vt = type(v)
+					if vt ~= "function" and vt ~= "userdata" and vt ~= "thread" then
+						fresh[k] = v
+					end
+				end
+			end
+		end
+		if type(payload.backpack) == "table" then
+			for k, v in pairs(payload.backpack) do
+				if type(v) == "table" then
+					fresh.backpack[k] = invCopyEntry(v)
+				elseif v ~= nil then
+					fresh.backpack[k] = v
+				end
+			end
+		end
+		invCarried = fresh
+		invCarriedAt = os.clock()
+		invCarriedSeq = invCarriedSeq + 1
+		if invRefresh then
+			pcall(invRefresh)
+		end
+	end
+
+	local function invItemText(slot, it, full)
+		local key = it.key
+		if key == nil or key == "" then
+			key = it.id or "?"
+		end
+		local name = string.upper(tostring(key):gsub("_", " "))
+		local parts = { string.format("%-3s %s", slot, name) }
+		local qty = tonumber(it.qty)
+		if qty and qty > 1 then
+			parts[#parts + 1] = "x" .. tostring(qty)
+		end
+		if it.kind ~= nil then
+			parts[#parts + 1] = "[" .. tostring(it.kind) .. "]"
+		end
+		if tonumber(it.ammo) then
+			parts[#parts + 1] = "ammo " .. tostring(it.ammo)
+		end
+		if tonumber(it.dur) then
+			parts[#parts + 1] = "dur " .. tostring(it.dur)
+		end
+		if tonumber(it.hp) then
+			parts[#parts + 1] = "hp " .. tostring(it.hp)
+		end
+		if tonumber(it.seq) then
+			parts[#parts + 1] = "seq " .. tostring(it.seq)
+		end
+		if it.id ~= nil then
+			local id = tostring(it.id)
+			if not full and #id > 8 then
+				id = id:sub(1, 8)
+			end
+			parts[#parts + 1] = "id " .. id
+		end
+		return table.concat(parts, "  ")
+	end
+
+	local function invHotKeys(carried)
+		local seen, list = {}, {}
+		local function add(k)
+			if not seen[k] then
+				seen[k] = true
+				list[#list + 1] = k
+			end
+		end
+		add("e1")
+		add("e2")
+		add("e3")
+		for k, v in pairs(carried) do
+			if type(k) == "string" and invEntryIsItem(v) then
+				add(k)
+			end
+		end
+		table.sort(list, function(a, b)
+			local na = tonumber(tostring(a):match("^e(%d+)$"))
+			local nb = tonumber(tostring(b):match("^e(%d+)$"))
+			if na and nb then
+				if na == nb then
+					return a < b
+				end
+				return na < nb
+			end
+			if na then
+				return true
+			end
+			if nb then
+				return false
+			end
+			return tostring(a) < tostring(b)
+		end)
+		return list
+	end
+
+	local function invCountCarried(carried)
+		local n = 0
+		for k, v in pairs(carried) do
+			if k ~= "backpack" and k ~= "size" and invEntryIsItem(v) then
+				n = n + 1
+			end
+		end
+		if type(carried.backpack) == "table" then
+			for _, v in pairs(carried.backpack) do
+				if invEntryIsItem(v) then
+					n = n + 1
+				end
+			end
+		end
+		return n
+	end
+
 	local invStatus = make("TextLabel", {
 		Name = "InvStatus",
 		LayoutOrder = 1,
@@ -3420,83 +3570,153 @@ local function buildMenu()
 		invRows[#invRows + 1] = lbl
 	end
 
-	local function invRefresh()
+	invRefresh = function()
 		local groups = {}
-		local players = Players:GetPlayers()
-		local sorted = {}
-		for _, p in ipairs(players) do
-			sorted[#sorted + 1] = p
-			if #sorted >= INV_MAX_PLAYERS then
-				break
-			end
-		end
-		table.sort(sorted, function(a, b)
-			if a == LocalPlayer then
-				return true
-			end
-			if b == LocalPlayer then
-				return false
-			end
-			return string.lower(a.Name) < string.lower(b.Name)
-		end)
-
-		local total = 0
 		local sigParts = {}
-		for _, plr in ipairs(sorted) do
-			local items = invCollect(plr)
-			local count = 0
-			sigParts[#sigParts + 1] = plr.Name .. "|" .. #items
-			for _, rec in ipairs(items) do
-				count = count + rec.count
-				sigParts[#sigParts + 1] = plr.Name
-					.. "|"
-					.. rec.name
-					.. "|"
-					.. rec.count
-					.. "|"
-					.. rec.extra
-					.. "|"
-					.. tostring(rec.held)
-			end
-			total = total + count
-			local head = invLabelFor(plr)
-			if plr == LocalPlayer then
-				head = head .. "  [you]"
-			end
-			groups[#groups + 1] = { head = true, text = string.format("%s  (%d)", head, #items) }
-			if #items == 0 then
-				groups[#groups + 1] = { text = "  no tools replicated", dim = true }
-			else
-				local cap = math.min(#items, INV_SHOW_ITEMS)
-				for i = 1, cap do
-					local rec = items[i]
-					local suffix = rec.held and "  (held)" or ""
-					local times = rec.count > 1 and (" x" .. rec.count) or ""
-					groups[#groups + 1] = { text = "  " .. rec.name .. times .. rec.extra .. suffix }
-				end
-				if #items > cap then
-					groups[#groups + 1] = { text = string.format("  +%d more", #items - cap), dim = true }
-				end
-			end
-		end
+		local total = 0
 
-		local sig = table.concat(sigParts, ";")
-		if #sorted == 0 then
-			groups[#groups + 1] = { text = "  no players", dim = true }
-		end
-		if total == 0 and #sorted > 0 then
+		if invCarried then
+			local carried = invCarried
+			local size = tonumber(carried.size) or 14
+			if size < 1 then
+				size = 14
+			end
+			total = invCountCarried(carried)
+			sigParts[#sigParts + 1] = "carried|" .. tostring(invCarriedSeq)
 			groups[#groups + 1] = {
-				text = "  nothing replicated - this game may keep inventory server-side",
-				dim = true,
+				head = true,
+				text = string.format("you  [hoodside carried]  %d/%d", total, size),
 			}
-		end
+			groups[#groups + 1] = { text = "  HOTBAR", dim = true }
+			for _, slot in ipairs(invHotKeys(carried)) do
+				local it = carried[slot]
+				if invEntryIsItem(it) then
+					local line = invItemText(slot, it, false)
+					sigParts[#sigParts + 1] = slot .. "=" .. invItemText(slot, it, true)
+					groups[#groups + 1] = { text = "  " .. line }
+				else
+					groups[#groups + 1] = { text = string.format("  %-3s empty", tostring(slot)), dim = true }
+				end
+			end
+			groups[#groups + 1] = { text = "  BAG", dim = true }
+			local bp = type(carried.backpack) == "table" and carried.backpack or {}
+			local bpSize = size
+			for k in pairs(bp) do
+				local n = tonumber(k)
+				if n and n > bpSize then
+					bpSize = n
+				end
+			end
+			if bpSize > 60 then
+				bpSize = 60
+			end
+			local i = 1
+			while i <= bpSize do
+				local it = bp[i]
+				if invEntryIsItem(it) then
+					local slot = "b" .. i
+					sigParts[#sigParts + 1] = slot .. "=" .. invItemText(slot, it, true)
+					groups[#groups + 1] = { text = "  " .. invItemText(slot, it, false) }
+					i = i + 1
+				else
+					local j = i
+					while j + 1 <= bpSize and not invEntryIsItem(bp[j + 1]) do
+						j = j + 1
+					end
+					if j > i then
+						local range = string.format("b%d..b%d", i, j)
+						sigParts[#sigParts + 1] = range .. "=empty"
+						groups[#groups + 1] = { text = "  " .. range .. "  empty", dim = true }
+					else
+						local slot = "b" .. i
+						sigParts[#sigParts + 1] = slot .. "=empty"
+						groups[#groups + 1] = { text = "  " .. slot .. "  empty", dim = true }
+					end
+					i = j + 1
+				end
+			end
+			invStatus.Text = string.format(
+				"hoodside Remotes.Data \"carried\" push #%d  %d/%d slots  last push %.1fs ago\nequip/unequip/move/drop an item to refresh - opening MOCHILA alone sends nothing",
+				invCarriedSeq,
+				total,
+				size,
+				os.clock() - invCarriedAt
+			)
+		else
+			local players = Players:GetPlayers()
+			local sorted = {}
+			for _, p in ipairs(players) do
+				sorted[#sorted + 1] = p
+				if #sorted >= INV_MAX_PLAYERS then
+					break
+				end
+			end
+			table.sort(sorted, function(a, b)
+				if a == LocalPlayer then
+					return true
+				end
+				if b == LocalPlayer then
+					return false
+				end
+				return string.lower(a.Name) < string.lower(b.Name)
+			end)
 
-		invStatus.Text = string.format(
-			"visible tools only - local backpack, held tools, other players' replicated backpacks\n%d players, %d items - auto %gs",
-			#sorted,
-			total,
-			INV_REFRESH
-		)
+			for _, plr in ipairs(sorted) do
+				local items = invCollect(plr)
+				local count = 0
+				sigParts[#sigParts + 1] = plr.Name .. "|" .. #items
+				for _, rec in ipairs(items) do
+					count = count + rec.count
+					sigParts[#sigParts + 1] = plr.Name
+						.. "|"
+						.. rec.name
+						.. "|"
+						.. rec.count
+						.. "|"
+						.. rec.extra
+						.. "|"
+						.. tostring(rec.held)
+				end
+				total = total + count
+				local head = invLabelFor(plr)
+				if plr == LocalPlayer then
+					head = head .. "  [you]"
+				end
+				groups[#groups + 1] = { head = true, text = string.format("%s  (%d)", head, #items) }
+				if #items == 0 then
+					groups[#groups + 1] = { text = "  no tools replicated", dim = true }
+				else
+					local cap = math.min(#items, INV_SHOW_ITEMS)
+					for i = 1, cap do
+						local rec = items[i]
+						local suffix = rec.held and "  (held)" or ""
+						local times = rec.count > 1 and (" x" .. rec.count) or ""
+						groups[#groups + 1] = { text = "  " .. rec.name .. times .. rec.extra .. suffix }
+					end
+					if #items > cap then
+						groups[#groups + 1] = { text = string.format("  +%d more", #items - cap), dim = true }
+					end
+				end
+			end
+
+			if #sorted == 0 then
+				groups[#groups + 1] = { text = "  no players", dim = true }
+			end
+			if total == 0 and #sorted > 0 then
+				groups[#groups + 1] = {
+					text = "  nothing replicated - this game may keep inventory server-side",
+					dim = true,
+				}
+			end
+
+			invStatus.Text = string.format(
+				"waiting for hoodside carried push (Remotes.Data -> %s)\nfallback visible tools: %d players, %d items - auto %gs",
+				invPushConnected and "listening" or "remote not found",
+				#sorted,
+				total,
+				INV_REFRESH
+			)
+		end
 
 		local textLines = {}
 		for _, g in ipairs(groups) do
@@ -3504,6 +3724,7 @@ local function buildMenu()
 		end
 		invLastText = table.concat(textLines, "\n")
 
+		local sig = table.concat(sigParts, ";")
 		if sig ~= invSig then
 			invSig = sig
 			invClearRows()
@@ -3515,6 +3736,33 @@ local function buildMenu()
 				else
 					invAddRow(g.text, TEXT, 16)
 				end
+			end
+		end
+	end
+
+	do
+		local dataRemote
+		local rok, rs = pcall(function()
+			return game:GetService("ReplicatedStorage")
+		end)
+		if rok and rs then
+			local remotes = rs:FindFirstChild("Remotes")
+			if remotes then
+				dataRemote = remotes:FindFirstChild("Data")
+			end
+		end
+		if dataRemote then
+			local cok, conn = pcall(function()
+				return dataRemote.OnClientEvent:Connect(function(...)
+					local args = { ... }
+					if args[1] == "carried" and type(args[2]) == "table" then
+						pcall(invOnCarried, args[2])
+					end
+				end)
+			end)
+			if cok and conn then
+				menuConns[#menuConns + 1] = conn
+				invPushConnected = true
 			end
 		end
 	end
@@ -3558,7 +3806,16 @@ local function buildMenu()
 		pcall(invRefresh)
 	end)
 
-	getgenv().hsaim_inv = { refresh = invRefresh, page = invPage }
+	getgenv().hsaim_inv = {
+		refresh = invRefresh,
+		page = invPage,
+		carried = function()
+			return invCarried
+		end,
+		pushConnected = function()
+			return invPushConnected
+		end,
+	}
 
 	task.spawn(function()
 		while invPage and invPage.Parent and menuSG and menuSG.Parent do
@@ -4678,4 +4935,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v68 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and visible-tool inventory viewer, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v69 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))

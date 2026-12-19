@@ -52,6 +52,15 @@ The copied report had v1's `flow:` line and no `active ScreenGuis:` / `GUI insta
 - Active ScreenGuis: `Screens:87`, `Hud:139`, `MainMenu:203`, `ContrabandKeypad:133`, ... ; no new `inv.*` request fired by opening MOCHILA or selecting the item.
 - No `OnClientEvent` capture existed in v4; inventory state from the server likely arrives there (or only the item definition lives in memory). v5 listens.
 
+## Fifth report (v5, 2026-12-18) - inventory source found
+
+- **Server pushes inventory via `Ugc.ReplicatedStorage.Remotes.Data:OnClientEvent("carried", payload)`** after an inventory action (`inv.move {to="b3", from="e2"}` -> `{ok=true}` at t=18.69; `Remotes.Data` "carried" arrived at t=18.66).
+- Payload shape: `{size=14, e1={key="monstro", id="e412...", kind="tool", seq=14, qty=5}, e2={key="monstro", id="cb0a...", qty=2, seq=28, kind="tool"}, backpack={1={key="bike", qty=1, id="9b9e...", kind="car", hp=360, seq=2}, 2={key="compact", qty=1, id="f17a...", kind="car", hp=1200, seq=22}, 3={qty=1, dur=144, kind="weapon", id="3927...", ammo=1, seq=26, key="glock"}, 4=false, ..., 14=false}}`.
+- Slots are `e1..e3` (hotbar/equip, matching `Hotbar/fists,e1,e2,e3`) and `b1..b14` (backpack). `size` is capacity; UI header `5/14`; counts `×5`, `×2`, `+1`; car `Vida` bars `Max=360`/`1200`; weapon `Vida` `Max=200` (durability).
+- Screens GUI nodes confirm slot tree: `Screens/inventory/Content/Items/{b1,b2,b3,e1,e2,...}` with `Art` ImageLabels and optional `Vida`/`Tecla` children. Opening MOCHILA alone still sends no request; only an equip/move/drop triggers the server push.
+- Other incoming: `Remotes.Event("here")` presence noise, `Remotes.World` world FX (`sfx`, `punch`, `glass`, `punchHit`, `robbery`).
+- **Action taken:** `hsaim.lua` v69 (local only, not pushed) now listens to `Remotes.Data.OnClientEvent("carried", ...)` and renders the hoodside inventory in the `inv` tab.
+
 ## What v2 should answer
 
 - Op names and payload shapes for inventory read/browse/use/move (`inv.*`) and the caller script:line (`at ...`).
