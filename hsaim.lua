@@ -3500,6 +3500,95 @@ local function buildMenu()
 		return n
 	end
 
+	local function invHeldKey(plr)
+		local char
+		local cok, c = pcall(function()
+			return plr.Character
+		end)
+		if cok then
+			char = c
+		end
+		local sources = {}
+		if char then
+			sources[#sources + 1] = char
+			sources[#sources + 1] = "Weapon"
+		end
+		sources[#sources + 1] = plr
+		for _, src in ipairs(sources) do
+			if src ~= "Weapon" then
+				local ok, v = pcall(function()
+					return src:GetAttribute("WeaponId")
+				end)
+				if ok and v ~= nil and tostring(v) ~= "" and string.lower(tostring(v)) ~= "fists" then
+					return tostring(v)
+				end
+			elseif char then
+				local ok, w = pcall(function()
+					return char:FindFirstChild("Weapon")
+				end)
+				if ok and w then
+					local aok, id = pcall(function()
+						return w:GetAttribute("WeaponId") or w:GetAttribute("Id") or w:GetAttribute("Key")
+					end)
+					if aok and id ~= nil and tostring(id) ~= "" then
+						return tostring(id)
+					end
+					if w.Name ~= "Weapon" then
+						return w.Name
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	-- Other players' bags are server-side; only visible equipment replicates.
+	local function invOtherSummary(plr)
+		local parts = {}
+		local held = invHeldKey(plr)
+		if held then
+			parts[#parts + 1] = "holding " .. string.upper(tostring(held):gsub("_", " "))
+		end
+		local vok, veh = pcall(function()
+			local ch = plr.Character
+			if not ch then
+				return nil
+			end
+			local hum = ch:FindFirstChildOfClass("Humanoid")
+			if not hum then
+				return nil
+			end
+			local seat = hum.SeatPart
+			if not seat then
+				return nil
+			end
+			local v = seat.Parent
+			if v and v ~= ch then
+				return v
+			end
+			return nil
+		end)
+		if vok and veh then
+			local n = veh.Name
+			if n ~= "" and n ~= "VehicleSeat" then
+				parts[#parts + 1] = "driving " .. n
+			end
+		end
+		local items = invCollect(plr)
+		if #items > 0 then
+			local names = {}
+			for i, rec in ipairs(items) do
+				if i > 4 then
+					break
+				end
+				names[#names + 1] = rec.name .. (rec.count > 1 and (" x" .. rec.count) or "")
+			end
+			local more = #items > 4 and (" +" .. (#items - 4)) or ""
+			parts[#parts + 1] = "visible " .. table.concat(names, ", ") .. more
+		end
+		return table.concat(parts, "  ")
+	end
+
 	local invStatus = make("TextLabel", {
 		Name = "InvStatus",
 		LayoutOrder = 1,
@@ -3637,8 +3726,40 @@ local function buildMenu()
 					i = j + 1
 				end
 			end
+			groups[#groups + 1] = { text = "  OTHERS  (visible equipment only)", dim = true }
+			local others = {}
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					others[#others + 1] = plr
+				end
+			end
+			table.sort(others, function(a, b)
+				return string.lower(invLabelFor(a)) < string.lower(invLabelFor(b))
+			end)
+			local shown = 0
+			for _, plr in ipairs(others) do
+				if shown >= INV_MAX_PLAYERS then
+					break
+				end
+				shown = shown + 1
+				local summary = invOtherSummary(plr)
+				sigParts[#sigParts + 1] = "other:" .. plr.Name .. "=" .. summary
+				if summary == "" then
+					groups[#groups + 1] = {
+						text = "  " .. invLabelFor(plr) .. "  nothing visible",
+						dim = true,
+					}
+				else
+					groups[#groups + 1] = {
+						text = "  " .. invLabelFor(plr) .. "  " .. summary,
+					}
+				end
+			end
+			if shown == 0 then
+				groups[#groups + 1] = { text = "  no other players", dim = true }
+			end
 			invStatus.Text = string.format(
-				"hoodside Remotes.Data \"carried\" push #%d  %d/%d slots  last push %.1fs ago\nequip/unequip/move/drop an item to refresh - opening MOCHILA alone sends nothing",
+				"hoodside Remotes.Data \"carried\" push #%d  %d/%d slots  last push %.1fs ago\nothers: visible equipment only - their bags stay server-side",
 				invCarriedSeq,
 				total,
 				size,
@@ -5048,4 +5169,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v70 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v71 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync) plus others' visible equipment, RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
