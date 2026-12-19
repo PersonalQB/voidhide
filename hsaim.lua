@@ -3356,6 +3356,7 @@ local function buildMenu()
 	local invCarriedAt = 0
 	local invCarriedSeq = 0
 	local invPushConnected = false
+	local invSyncState = "idle"
 	local invRefresh
 
 	local function invCopyEntry(v)
@@ -3404,6 +3405,7 @@ local function buildMenu()
 		invCarried = fresh
 		invCarriedAt = os.clock()
 		invCarriedSeq = invCarriedSeq + 1
+		invSyncState = "done"
 		if invRefresh then
 			pcall(invRefresh)
 		end
@@ -3709,9 +3711,20 @@ local function buildMenu()
 				}
 			end
 
+			local firstLine
+			if invSyncState == "running" then
+				firstLine = "syncing carried state from server..."
+			elseif invSyncState == "failed" then
+				firstLine = "carried sync failed - tap refresh or equip/unequip once"
+			else
+				firstLine = string.format(
+					"waiting for hoodside carried push (Remotes.Data -> %s)",
+					invPushConnected and "listening" or "remote not found"
+				)
+			end
 			invStatus.Text = string.format(
-				"waiting for hoodside carried push (Remotes.Data -> %s)\nfallback visible tools: %d players, %d items - auto %gs",
-				invPushConnected and "listening" or "remote not found",
+				"%s\nfallback visible tools: %d players, %d items - auto %gs",
+				firstLine,
 				#sorted,
 				total,
 				INV_REFRESH
@@ -3767,6 +3780,96 @@ local function buildMenu()
 		end
 	end
 
+	local invSyncing = false
+	local function invRequestRemote()
+		local ok, rs = pcall(function()
+			return game:GetService("ReplicatedStorage")
+		end)
+		if not ok or not rs then
+			return nil
+		end
+		local remotes = rs:FindFirstChild("Remotes")
+		if not remotes then
+			return nil
+		end
+		return remotes:FindFirstChild("Request")
+	end
+
+	-- Hoodside only pushes carried after a server-side inventory op. Ask for a
+	-- same-slot move on occupied-looking slots as a no-op trigger so the tab
+	-- can populate before the player equips or unequips anything.
+	local function invSync()
+		if invCarried then
+			return true
+		end
+		if invSyncing then
+			return true
+		end
+		local req = invRequestRemote()
+		if not req then
+			invSyncState = "failed"
+			return false
+		end
+		invSyncing = true
+		invSyncState = "running"
+		task.spawn(function()
+			pcall(function()
+				local cands, seen = {}, {}
+				local function add(slot)
+					if type(slot) == "string" and slot ~= "" and not seen[slot] then
+						seen[slot] = true
+						cands[#cands + 1] = slot
+					end
+				end
+				local lp = LocalPlayer
+				if lp then
+					local hok, held = pcall(function()
+						return lp:GetAttribute("HeldSlot")
+					end)
+					if hok then
+						add(held)
+					end
+				end
+				add("e1")
+				add("e2")
+				add("e3")
+				for i = 1, 14 do
+					add("b" .. i)
+				end
+				for _, slot in ipairs(cands) do
+					if invCarried or not (invPage and invPage.Parent) then
+						break
+					end
+					pcall(function()
+						return req:InvokeServer("inv.move", { from = slot, to = slot })
+					end)
+					if not invCarried then
+						task.wait(0.2)
+					end
+				end
+				if not invCarried and invPage and invPage.Parent then
+					task.wait(0.2)
+				end
+			end)
+			invSyncing = false
+			if invCarried then
+				invSyncState = "done"
+			else
+				invSyncState = "failed"
+			end
+			if invRefresh then
+				pcall(invRefresh)
+			end
+		end)
+		return true
+	end
+
+	task.spawn(function()
+		if not invCarried then
+			invSync()
+		end
+	end)
+
 	local function invCopy()
 		local txt = invLastText
 		if type(txt) ~= "string" or txt == "" then
@@ -3791,6 +3894,9 @@ local function buildMenu()
 	end
 
 	invRefreshBtn.MouseButton1Click:Connect(function()
+		if not invCarried then
+			pcall(invSync)
+		end
 		pcall(invRefresh)
 	end)
 	invCopyBtn.MouseButton1Click:Connect(function()
@@ -3803,17 +3909,24 @@ local function buildMenu()
 		end)
 	end)
 	invTabBtn.MouseButton1Click:Connect(function()
+		if not invCarried and not invSyncing then
+			pcall(invSync)
+		end
 		pcall(invRefresh)
 	end)
 
 	getgenv().hsaim_inv = {
 		refresh = invRefresh,
+		sync = invSync,
 		page = invPage,
 		carried = function()
 			return invCarried
 		end,
 		pushConnected = function()
 			return invPushConnected
+		end,
+		syncState = function()
+			return invSyncState
 		end,
 	}
 
@@ -4935,4 +5048,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v69 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v70 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
