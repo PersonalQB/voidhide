@@ -2,8 +2,8 @@
 
 Working file: `hsitemdump.lua` (standalone, no deps)
 Platform: Roblox LocalScript, executor context (mobile)
-Loadstring (once pushed): `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsitemdump.lua?v=1"))()`
-Status: **local only, NOT pushed**.
+Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsitemdump.lua?v=1"))()`
+Status: **pushed to `main` in `144987a`** — raw `main/hsitemdump.lua` verified serving v1 (36985 bytes, `[hsitemdump] v1 loaded`).
 
 ## What it is
 
