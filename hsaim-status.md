@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-18 (`v72`: world item/car ESP)
- 
+Last reviewed: 2026-12-18 (`v73`: item ESP vs car ESP split + pickup prompts)
+  
 ## Version / loadstring status
- 
-- **Local `hsaim.lua` version: `v72`** (print `[hsaim] v72 loaded ...`).
-- **GitHub `main` raw serves: `v72`** — pushed in `9f332a6`, raw `main/hsaim.lua` verified serving v72 (157196 bytes, `[hsaim] v72 loaded`, `updateItemEsp` + item toggle present).
-- **Loadstring IS up to date with local code** (`v72` pushed).
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=72"))()`
+  
+- **Local `hsaim.lua` version: `v73`** (print `[hsaim] v73 loaded ...`).
+- **GitHub `main` raw serves: `v72`** (pushed `9f332a6`); local `v73` is NOT pushed yet.
+- **Loadstring IS NOT up to date with local code** (`v73` is local only until the user says push).
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=72"))()` (still pulls v72 until pushed).
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -106,6 +106,31 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 22. `unload` (save config, restore hooks, reset state, unbind render, disconnect, destroy GUIs incl. debug)
 23. `getgenv().hsaim_unload`, `getgenv().hsaim_reload` (`SELF_URL`, `pickRequest` fallbacks `request`/`http_request`/`syn.request`/`http.request`, watchdog 9s, fetch BEFORE unload, `loadstring` then run)
 24. Start: render bind priority (`RenderPriority.Last` or `Camera+1`), `BindToRenderStep`, `PreRender` re-write, `RenderStepped`/`Heartbeat` connection fallback, initial print (`vNN` matching the header), ESP refreshed from render every 0.15s
+
+---
+
+## Discovered values and what they enable (v69-v72)
+
+Runtime findings from `hsinvprobe` v5 + `hsaim` v69-v72. No decompiling.
+
+| Discovered value | Source | What it can power |
+|---|---|---|
+| `("carried", payload)` | `ReplicatedStorage.Remotes.Data.OnClientEvent` | Own inventory: hotbar `e1..e3`, bag `backpack[1..size]`, `size=14`, used/capacity count. Currently rendered in `inv` tab and re-requested by `invSync` (`inv.move` same-slot no-op). |
+| Item fields `key`, `qty`, `kind`, `id`, `seq`, `ammo`, `dur`, `hp` | carried payload | Names (`monstro`, `glock`, `bike`, `compact`), stack counts, categories (`tool`/`weapon`/`car`), ammo, weapon durability (`dur`), car health (`hp`), unique id/seq. Powers `inv` tab rows, `copy list`, and `registerItemKey` feeding world Item ESP. Could also power: low-ammo/low-dur/low-hp warnings, item change notifications by `seq`/`id`, inventory filters, auto-equip by key. |
+| `size` + `backpack` slot table | carried payload | Free/used slot count, slot-aware UI; could show bag fullness or auto-find free slot. |
+| `inv.move {from,to}`, `inv.equip {from}`, `inv.drop {from}` | `Remotes.Request:InvokeServer`, returns `{ok=true}` | Inventory actions from script. Only `inv.move` same-slot is used (v70 auto-sync, no state change). Could power scripted equip/drop, but mutates real inventory; no read op fires from opening MOCHILA. |
+| `WeaponRemotes.Select` args `["e3"]` / `[]` | remote hook during equip/unequip | Hotbar selection/unselection. Could power scripted weapon switch, weapon-aware aim, or held-weapon state checks. Not used yet. |
+| `Player.HeldSlot` (`"e3"`), `Character.WeaponId` (`"glock"`), `Character.Weapon` model | replicated Player/Character attrs + child | Currently `invHeldKey` shows `holding <weapon>` for other players in `OTHERS`. Could also add held weapon to player ESP tags, target filtering by weapon, or reload/ammo checks when combined with carried `ammo`/`dur`. |
+| `Humanoid.SeatPart` -> `.Parent` vehicle model | replicated character/humanoid | Currently `invOtherSummary` shows `driving <car>`. Already used by aim/silent-aim vehicle detection; could add driver/car name to car ESP or vehicle occupancy overlays. |
+| `ReplicatedStorage` catalogs: `ToolModels` (`cana_*`, `diablito*`, ...), `WeaponModels`, `MeleeModels`, `GoodsModels`, `FishModels`, `CarBodies` | ReplicatedStorage children | v72 world Item ESP catalog: any Workspace Model/Tool matching a catalog key (or carried key) gets Highlight + name/qty/kind/distance label. Could extend to an item price/value database if attributes are added, or filter ESP by kind. |
+| Model attrs `item`, `itemId`, `itemKey`, `loot`, `drop`, `pickup`, or `key`/`itemtype` matching catalog | Workspace item models | Secondary world-item matcher in v72 for models whose Name is not the catalog key. Unknown real dropped-item attr layout still needs a live dump if items are not flagged. |
+| `Screens/inventory/Content/Items/{b1..b14,e1..e3}` with `Art` ImageLabel, `Vida` bar (`Max=360`, `1200`, `200`), `Tecla` | active GUI snapshot | Fallback local inventory UI scraping (slot art/hp/durability) if `carried` unavailable; not implemented because text/item keys are not in labels. Car `Vida` max confirms `hp` (bike 360, compact 1200); weapon `Vida` max 200 matches `dur`. |
+| `Hud` hotbar frames (`Key` attrs `fists` 1, `e1` 2, `e2` 3, `e3` 4) | active GUI snapshot | Maps hotbar keys; could draw local hotbar overlay with carried ammo/dur/hp on screen. Not implemented. |
+| `Remotes.World` events: `sfx`, `punch`, `glass`, `punchHit`, `robbery`; `Remotes.Event("here")` | `OnClientEvent` probe | Could power event ESP/notifications (robbery alert, punch/hit indicator, nearby glass/sfx) and presence tracking. Only listened to for `Data` "carried" today. |
+| `WeaponRemotes.Fire` args `[origin, dir, unixMs, {...}]`, `Track`/`Aim` noise, `Shared.Hitbox` raycast | `hsshotdump` | Already powers Debug Shots matcher (`origin`/`dir` match), silent-aim shot handling, and shot diagnostics. Could also power hit prediction or firing-state checks. |
+| Vehicle/seat + `Screens` slot layout | probe reports | Car ESP currently comes from v72 catalog/model scan; could explicitly use seat/driver mapping for driver labels and car HP from local `carried` only (not replicated for others). |
+
+Still impossible from client data: other players' bag contents, their ammo/dur for unequipped items, any item definition not replicated in catalog/carried keys, and server-only inventory read ops (opening MOCHILA fires no request).
 
 ---
 
@@ -227,6 +252,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-18** - v73 (local only, NOT pushed): split world item ESP from car ESP. `ITEM_CATALOG_FOLDERS` no longer includes `CarBodies`; cars live in their own `CAR_CATALOG_FOLDERS` + `carCatalogNames`. `itemMatches` now returns `"item"` / `"car"` / `nil` (name or `key`/`itemkey`/`itemtype`/`item` attr value matching a car catalog key => car, checked before item attrs). New `CONFIG.CarESP` (default true) + aim-page toggle `Car ESP (vehicle bodies)`; cars get a cyan cham/label with `[car]` suffix, items stay amber. Dropped `Tool`s in Workspace/folders now show (backpack tools under a Player still skipped), and models with a `ProximityPrompt`/`ClickDetector` descendant count as pickup items. `clearItemEsp(kind)` clears one kind or all; `updateItemEsp` creates/prunes per-kind by toggle. Print bumped to `v73`. luaparser syntax ok; not pushed.
 - **2026-12-18** - v72 (pushed `9f332a6`, raw verified serving v72): world Item ESP. New `CONFIG.ItemESP` (default true) + aim-page toggle `Item ESP (world items)`. Lazy catalog builder reads item names from `ReplicatedStorage` folders + carried keys via `registerItemKey`; `scanWorldItems` BFS (max 900 nodes, depth 3, cap 80 items, 1s interval) finds Model/Tool matches by catalog name or item attributes, skipping BaseParts and Humanoid characters; `makeItemEsp` adds amber `Highlight` + `BillboardGui` name/qty/kind/distance label on the model's PrimaryPart/first BasePart; render updates every 0.25s and clears on toggle off/unload through `clearAllItemEsp`. Print bumped to `v72`. luaparser syntax ok. Pushed `9f332a6`, raw verified serving v72; live test pending.
 - **2026-12-18** - Inventory viewer v71 (pushed `a36896d`, raw verified serving v71): added `OTHERS (visible equipment only)` section to the carried view. `invHeldKey` reads `WeaponId` from Character/Player attributes (fallback `Character.Weapon` model attrs/name, ignores `fists`); `invOtherSummary` also reports the driven car (via `Humanoid.SeatPart.Parent`) and visible `invCollect` tools; rows sorted by display name, capped at 24 players. Status line note updated. Print bumped to `v71`. luaparser syntax ok. Pushed `a36896d`, raw verified serving v71; live test pending.
 - **2026-12-18** - Inventory viewer v70 (pushed `2cbad66`, raw verified): added `invSync` auto no-op sync. On load (or refresh/inv tab tap) while `invCarried` is nil, invokes `Remotes.Request:InvokeServer("inv.move", {from=slot, to=slot})` for the player's `HeldSlot` attribute, `e1`..`e3`, then `b1`..`b14`, checking `invCarried` after each call (0.2s waits, stops on first push, aborts if menu unloaded). `invSyncState` (`idle`/`running`/`done`/`failed`) drives the status line; `getgenv().hsaim_inv` gains `sync()` and `syncState()`. Print bumped to `v70`. luaparser syntax ok. Pushed `2cbad66`, raw verified serving v70; live test pending.

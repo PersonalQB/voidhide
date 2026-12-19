@@ -47,7 +47,8 @@ local CONFIG = {
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
-	ItemESP = true, -- world items/cars: catalog names + item attributes
+	ItemESP = true, -- world pickup items: catalog names, item attributes, pickup prompts
+	CarESP = true, -- vehicle bodies from the CarBodies catalog (separate from items)
 	ShowFOV = true,
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
@@ -2049,6 +2050,9 @@ local ITEM_CATALOG_FOLDERS = {
 	MeleeModels = true,
 	GoodsModels = true,
 	FishModels = true,
+}
+-- Cars live in their own catalog so Item ESP does not light up every parked car.
+local CAR_CATALOG_FOLDERS = {
 	CarBodies = true,
 }
 local ITEM_ATTR_NAMES = {
@@ -2069,6 +2073,7 @@ local ITEM_ATTR_NAMES = {
 	pickupid = true,
 }
 local itemCatalogNames = {}
+local carCatalogNames = {}
 local itemCatalogBuilt = false
 local itemEspEntries = {}
 local itemEspClock = 0
@@ -2084,6 +2089,24 @@ local function registerItemKey(key)
 	end
 end
 
+local function readCatalogFolder(rs, folderName, into)
+	local folder = rs:FindFirstChild(folderName)
+	if not folder then
+		return
+	end
+	local kok, kids = pcall(function()
+		return folder:GetChildren()
+	end)
+	if kok and type(kids) == "table" then
+		for _, ch in ipairs(kids) do
+			local nm = string.lower(ch.Name)
+			if nm ~= "" then
+				into[nm] = true
+			end
+		end
+	end
+end
+
 local function ensureItemCatalog()
 	if itemCatalogBuilt then
 		return
@@ -2096,20 +2119,10 @@ local function ensureItemCatalog()
 		return
 	end
 	for folderName in pairs(ITEM_CATALOG_FOLDERS) do
-		local folder = rs:FindFirstChild(folderName)
-		if folder then
-			local kok, kids = pcall(function()
-				return folder:GetChildren()
-			end)
-			if kok and type(kids) == "table" then
-				for _, ch in ipairs(kids) do
-					local nm = string.lower(ch.Name)
-					if nm ~= "" then
-						itemCatalogNames[nm] = true
-					end
-				end
-			end
-		end
+		readCatalogFolder(rs, folderName, itemCatalogNames)
+	end
+	for folderName in pairs(CAR_CATALOG_FOLDERS) do
+		readCatalogFolder(rs, folderName, carCatalogNames)
 	end
 end
 
@@ -2129,36 +2142,80 @@ local function itemInstanceName(inst)
 	return nil, nil
 end
 
-local function itemMatches(inst)
-	local cls = inst.ClassName
-	if cls == "Tool" then
-		return true
-	end
-	local nm = string.lower(inst.Name)
+local function hasPickupPrompt(inst)
+	local ok, found = pcall(function()
+		return inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+			or inst:FindFirstChildWhichIsA("ClickDetector", true)
+	end)
+	return ok and found ~= nil
+end
+
+-- returns the item key for a name: "item", "car" or nil
+local function catalogMatchName(nm)
 	if itemCatalogNames[nm] then
-		return true
+		return "item"
+	end
+	if carCatalogNames[nm] then
+		return "car"
 	end
 	local base = nm:match("^(.-)_%d+$")
-	if base and itemCatalogNames[base] then
-		return true
+	if base then
+		if itemCatalogNames[base] then
+			return "item"
+		end
+		if carCatalogNames[base] then
+			return "car"
+		end
 	end
-	local ok, attrs = pcall(function()
+	return nil
+end
+
+-- returns "car", "item" or nil. Cars are matched from their own catalog so
+-- Car ESP and Item ESP stay separate.
+local function itemMatches(inst)
+	local cls = inst.ClassName
+	local nm = string.lower(inst.Name)
+	local byName = catalogMatchName(nm)
+	if byName == "car" then
+		return "car"
+	end
+	local okAttrs, attrs = pcall(function()
 		return inst:GetAttributes()
 	end)
-	if ok and type(attrs) == "table" then
+	if okAttrs and type(attrs) == "table" then
 		for k, v in pairs(attrs) do
 			local kl = string.lower(tostring(k))
-			if ITEM_ATTR_NAMES[kl] then
-				return true
-			end
-			if (kl == "key" or kl == "itemtype") and type(v) == "string" then
-				if itemCatalogNames[string.lower(v)] then
-					return true
+			if (kl == "key" or kl == "itemkey" or kl == "itemtype" or kl == "item") and type(v) == "string" then
+				local byVal = catalogMatchName(string.lower(v))
+				if byVal == "car" then
+					return "car"
 				end
 			end
 		end
 	end
-	return false
+	if cls == "Tool" then
+		return "item"
+	end
+	if byName == "item" then
+		return "item"
+	end
+	if okAttrs and type(attrs) == "table" then
+		for k, v in pairs(attrs) do
+			local kl = string.lower(tostring(k))
+			if ITEM_ATTR_NAMES[kl] then
+				return "item"
+			end
+			if (kl == "key" or kl == "itemtype") and type(v) == "string" then
+				if catalogMatchName(string.lower(v)) == "item" then
+					return "item"
+				end
+			end
+		end
+	end
+	if hasPickupPrompt(inst) then
+		return "item"
+	end
+	return nil
 end
 
 local function destroyItemEspEntry(e)
@@ -2170,10 +2227,12 @@ local function destroyItemEspEntry(e)
 	end
 end
 
-local function clearItemEsp()
+local function clearItemEsp(kind)
 	for inst, e in pairs(itemEspEntries) do
-		destroyItemEspEntry(e)
-		itemEspEntries[inst] = nil
+		if kind == nil or e.kind == kind then
+			destroyItemEspEntry(e)
+			itemEspEntries[inst] = nil
+		end
 	end
 end
 
@@ -2207,14 +2266,16 @@ local function scanWorldItems()
 					hasHumanoid = inst:FindFirstChildOfClass("Humanoid") ~= nil
 				end)
 				if not hasHumanoid then
-					if itemMatches(inst) then
+					local kind = itemMatches(inst)
+					if kind then
 						if cls == "Tool" then
+							-- world drops sit in Workspace/folders; backpack tools live under a Player
 							local par = inst.Parent
-							if par and par:IsA("Player") then
-								found[#found + 1] = inst
+							if par and not par:IsA("Player") then
+								found[#found + 1] = { inst = inst, kind = kind }
 							end
 						else
-							found[#found + 1] = inst
+							found[#found + 1] = { inst = inst, kind = kind }
 						end
 					elseif node.depth < 3 then
 						local okc, ckids = pcall(function()
@@ -2265,7 +2326,10 @@ local function itemTitle(inst)
 	return title
 end
 
-local function makeItemEsp(inst)
+local function makeItemEsp(inst, kind)
+	if kind == nil then
+		kind = "item"
+	end
 	local part
 	local okPart, p = pcall(function()
 		return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
@@ -2277,12 +2341,23 @@ local function makeItemEsp(inst)
 		return nil
 	end
 
+	local fill, outline, text
+	if kind == "car" then
+		fill = Color3.fromRGB(110, 200, 255)
+		outline = Color3.fromRGB(170, 225, 255)
+		text = Color3.fromRGB(170, 225, 255)
+	else
+		fill = Color3.fromRGB(255, 205, 90)
+		outline = Color3.fromRGB(255, 222, 140)
+		text = Color3.fromRGB(255, 222, 140)
+	end
+
 	local hl = Instance.new("Highlight")
 	hl.Name = "hsaim_item_cham"
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.FillColor = Color3.fromRGB(255, 205, 90)
+	hl.FillColor = fill
 	hl.FillTransparency = 0.82
-	hl.OutlineColor = Color3.fromRGB(255, 222, 140)
+	hl.OutlineColor = outline
 	hl.OutlineTransparency = 0.35
 	hl.Adornee = inst
 	hl.Parent = inst
@@ -2302,7 +2377,7 @@ local function makeItemEsp(inst)
 	lbl.BackgroundTransparency = 1
 	lbl.Font = Enum.Font.GothamMedium
 	lbl.TextSize = 12
-	lbl.TextColor3 = Color3.fromRGB(255, 222, 140)
+	lbl.TextColor3 = text
 	lbl.TextStrokeTransparency = 0.4
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
@@ -2310,10 +2385,18 @@ local function makeItemEsp(inst)
 	lbl.Text = ""
 	lbl.Parent = bb
 
-	return { inst = inst, part = part, hl = hl, bb = bb, lbl = lbl, title = itemTitle(inst) }
+	local title = itemTitle(inst)
+	if kind == "car" and not title:find("%[car%]") then
+		title = title .. " [car]"
+	end
+
+	return { inst = inst, part = part, hl = hl, bb = bb, lbl = lbl, title = title, kind = kind }
 end
 
 local function updateItemEsp()
+	if not CONFIG.ItemESP and not CONFIG.CarESP then
+		return
+	end
 	local cam = workspace.CurrentCamera
 	if not cam then
 		return
@@ -2323,17 +2406,22 @@ local function updateItemEsp()
 		lastItemScan = now
 		local found = scanWorldItems()
 		local live = {}
-		for _, inst in ipairs(found) do
-			live[inst] = true
-			if not itemEspEntries[inst] then
-				local ok, e = pcall(makeItemEsp, inst)
-				if ok and e then
-					itemEspEntries[inst] = e
+		for _, entry in ipairs(found) do
+			local inst = entry.inst
+			local allowed = (entry.kind == "car" and CONFIG.CarESP) or (entry.kind ~= "car" and CONFIG.ItemESP)
+			if allowed then
+				live[inst] = true
+				if not itemEspEntries[inst] then
+					local ok, e = pcall(makeItemEsp, inst, entry.kind)
+					if ok and e then
+						itemEspEntries[inst] = e
+					end
 				end
 			end
 		end
 		for inst, e in pairs(itemEspEntries) do
-			if not live[inst] or not inst.Parent then
+			local allowed = (e.kind == "car" and CONFIG.CarESP) or (e.kind ~= "car" and CONFIG.ItemESP)
+			if not allowed or not live[inst] or not inst.Parent then
 				destroyItemEspEntry(e)
 				itemEspEntries[inst] = nil
 			end
@@ -2702,7 +2790,7 @@ local function render(dt)
 			pcall(updateHpWidget, e, cam)
 		end
 	end
-	if CONFIG.ItemESP then
+	if CONFIG.ItemESP or CONFIG.CarESP then
 		itemEspClock = itemEspClock + dt
 		if itemEspClock >= 0.25 then
 			itemEspClock = 0
@@ -3342,7 +3430,12 @@ local function buildMenu()
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("Item ESP (world items)", "ItemESP", function(on)
 		if not on then
-			clearItemEsp()
+			clearItemEsp("item")
+		end
+	end)
+	addToggle("Car ESP (vehicle bodies)", "CarESP", function(on)
+		if not on then
+			clearItemEsp("car")
 		end
 	end)
 	addToggle("FOV Ring", "ShowFOV")
@@ -5516,4 +5609,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v72 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync) plus others' visible equipment, item esp for world items/cars (catalog names + item attributes), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print(string.format("[hsaim] v73 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync) plus others' visible equipment, item esp (catalog names + item attributes + pickup prompts; cars split to Car ESP), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
