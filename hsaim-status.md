@@ -7,9 +7,9 @@ Last reviewed: 2026-12-18 (`v73`: item ESP vs car ESP split + pickup prompts)
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v73`** (print `[hsaim] v73 loaded ...`).
-- **GitHub `main` raw serves: `v72`** (pushed `9f332a6`); local `v73` is NOT pushed yet.
-- **Loadstring IS NOT up to date with local code** (`v73` is local only until the user says push).
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=72"))()` (still pulls v72 until pushed).
+- **GitHub `main` raw serves: `v73`** — pushed in `9ea91c8`, raw `main/hsaim.lua` verified serving v73 (159873 bytes, `[hsaim] v73 loaded`, `CarESP` + `CAR_CATALOG_FOLDERS` present).
+- **Loadstring IS up to date with local code** (`v73` pushed).
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=73"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
