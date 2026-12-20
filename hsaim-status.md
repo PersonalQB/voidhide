@@ -7,8 +7,8 @@ Last reviewed: 2026-12-18 (`v75`: console noise removed - only a bare version pr
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v76`** (print `[hsaim] v76 loaded` only).
-- **GitHub `main` raw serves: `v76`** (pushing 2026-12-19 on top of `595b82e`). Raw verify pending.
-- **Loadstring IS up to date with local code: YES** (once raw verify passes).
+- **GitHub `main` raw serves: `v76`** (pushed `8d264e2`, raw verified 2026-12-19: serves `print("[hsaim] v76 loaded")`, sha256 matches local `D2FA50A2…9222`).
+- **Loadstring IS up to date with local code: YES**.
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=76"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -272,7 +272,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-19** - v76 pushed to `main` (raw verify pending): ban/detection hardening. Removed workspace `ShotRay` Part tracers from Debug Shots (now 2D Frames + labels under hidden `drawGui`); added silent aim stealth gates (`SilentRangeClamp` default true, `SilentMaxAngle` 14 deg, `SilentAccuracy` 88%, `SilentJitter` 0.22 studs) inside `silentAimPoint` applied to `Raycast`/`FindPartOnRay*`, with `silentGated` counter; added `WeaponRemotes.HitBlocked`/`HitConfirm` OnClientEvent listeners + F8 `server:` line; menu toggle/sliders; F8 `gated=`/`stealth:` lines. Print bumped to `v76`. luaparser syntax ok.
+- **2026-12-19** - v76 pushed to `main` (`8d264e2`, raw verified serving v76, sha256 matches local): ban/detection hardening. Removed workspace `ShotRay` Part tracers from Debug Shots (now 2D Frames + labels under hidden `drawGui`); added silent aim stealth gates (`SilentRangeClamp` default true, `SilentMaxAngle` 14 deg, `SilentAccuracy` 88%, `SilentJitter` 0.22 studs) inside `silentAimPoint` applied to `Raycast`/`FindPartOnRay*`, with `silentGated` counter; added `WeaponRemotes.HitBlocked`/`HitConfirm` OnClientEvent listeners + F8 `server:` line; menu toggle/sliders; F8 `gated=`/`stealth:` lines. Print bumped to `v76`. luaparser syntax ok.
 - **2026-12-19** - v75 pushed to `main` together with v74 (`f63fe80`, raw verified serving v75, sha256 matches local). v74 detection-surface trim + v75 console-noise trim are now live for the loadstring (`?v=75`). Live tests for v74/v75 still pending (see Immediate 0).
 - **2026-12-18** - v75 (local only, NOT pushed): console-noise trim. All `warn(...)` calls removed (already-loaded, menu build failure, no-metamethod-hook, reload fetch/source/run failures, reload hang watchdog) and all diagnostic prints removed (`dumpInfo` no longer echoes to console, unload no longer prints). The single startup line is now just `print("[hsaim] v75 loaded")` — no feature list, no config state. luaparser syntax ok; not pushed.
 - **2026-12-18** - v74 (local only, NOT pushed): detection-surface trim. Removed world Item ESP and Car ESP entirely (`CONFIG.ItemESP`/`CarESP`, catalog builders, workspace scan, `makeItemEsp`/`updateItemEsp`, menu toggles, `registerItemKey` calls, unload clear). Added `hiddenContainer()` (`gethui()` else `CoreGui`; no PlayerGui fallback) + `randName()`; draw GUI, menu, debug panel, and the new hidden `espRoot` Folder all parent there with random instance names. Player ESP `Highlight` + both `BillboardGui`s now parent to `espRoot` with `Adornee = char`/`head` instead of the target character; random names replace `hsaim_*`. Removed the `invSync` auto-burst on load / refresh / tab open (kept `invSync` manual via API; `invSyncState` stays idle until called). Print bumped to `v74`. luaparser syntax ok; not pushed.
