@@ -5392,6 +5392,8 @@ unload = function()
 		drawGui = nil
 		ring = nil
 		ringStroke = nil
+		gateRing = nil
+		gateStroke = nil
 		hudGui = nil
 	end
 	if menuSG then
