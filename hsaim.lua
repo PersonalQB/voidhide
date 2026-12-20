@@ -50,8 +50,7 @@ local CONFIG = {
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
-	ShowFOV = true,
-	ShowGate = true, -- draw the silent-aim angle gate as a circle around the crosshair
+	ShowFOV = true, -- single ring: aim-gate cone when gate is active, FOV px otherwise
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
 	MenuKey = Enum.KeyCode.RightShift,
@@ -323,8 +322,6 @@ local configLoaded = loadConfig()
 local drawGui
 local ring
 local ringStroke
-local gateRing
-local gateStroke
 local hudGui
 
 do
@@ -355,25 +352,6 @@ do
 	corner.CornerRadius = UDim.new(0.5, 0)
 	corner.Parent = ring
 	ring.Parent = sg
-
-	-- aim-gate ring: shows the SilentMaxAngle cone around the camera axis, so
-	-- you can see whether a target is close enough for silent aim to redirect
-	-- (inside = green) or will be left to play out raw (outside = amber)
-	gateRing = Instance.new("Frame")
-	gateRing.Name = "Gate"
-	gateRing.AnchorPoint = Vector2.new(0.5, 0.5)
-	gateRing.BackgroundTransparency = 1
-	gateRing.BorderSizePixel = 0
-	gateRing.Visible = CONFIG.ShowGate
-	gateStroke = Instance.new("UIStroke")
-	gateStroke.Color = Color3.fromRGB(255, 190, 70)
-	gateStroke.Thickness = 2
-	gateStroke.Transparency = 0.35
-	gateStroke.Parent = gateRing
-	local gateCorner = Instance.new("UICorner")
-	gateCorner.CornerRadius = UDim.new(0.5, 0)
-	gateCorner.Parent = gateRing
-	gateRing.Parent = sg
 
 	hudGui = Instance.new("TextLabel")
 	hudGui.Name = "Hud"
@@ -2427,23 +2405,6 @@ local function gateRadiusPx(cam, deg)
 	return math.tan(math.rad(deg)) * focal
 end
 
--- Angle (deg) between the camera's forward axis and a world point.
-local function angleToPoint(cam, pos)
-	local to = pos - cam.CFrame.Position
-	local len = to.Magnitude
-	if len < 0.01 then
-		return nil
-	end
-	local f = cam.CFrame.LookVector
-	local dot = (f.X * to.X + f.Y * to.Y + f.Z * to.Z) / len
-	if dot > 1 then
-		dot = 1
-	elseif dot < -1 then
-		dot = -1
-	end
-	return math.deg(math.acos(dot))
-end
-
 local function render(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then
@@ -2466,15 +2427,6 @@ local function render(dt)
 	local targetPart, targetPos, targetPlr
 	if aiming then
 		targetPart, targetPos, targetPlr = getTarget(cam, ref)
-	end
-
-	if ring then
-		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
-		ring.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
-		ring.Visible = CONFIG.ShowFOV
-		if ringStroke then
-			ringStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
-		end
 	end
 
 	if targetPos then
@@ -2580,30 +2532,54 @@ local function render(dt)
 	end
 	setMouseHook(CONFIG.SilentAim)
 
-	if gateRing then
+	-- One circle, positioned exactly like the old FOV ring (same FOVMode point:
+	-- center or cursor) and drawn in the hidden GUI. When the silent-aim gate is
+	-- active its radius is the SilentMaxAngle cone projected through the camera
+	-- FOV; green when the live target is inside that cone, amber otherwise.
+	-- When the gate is off (Silent Aim off / angle 0) it falls back to the plain
+	-- pixel FOV ring so the toggle still does something familiar.
+	if ring then
 		local maxA = CONFIG.SilentMaxAngle or 0
-		local showGate = CONFIG.ShowGate and CONFIG.SilentAim and maxA > 0
+		local gateOn = CONFIG.SilentAim and maxA > 0
 		local vp = cam.ViewportSize
-		local r = showGate and gateRadiusPx(cam, maxA) or 0
-		-- a cone wider than the screen is meaningless; hide instead of a
-		-- ring that sits off-screen
-		if showGate and r >= math.min(vp.X, vp.Y) * 0.5 then
-			showGate = false
-		end
-		gateRing.Visible = showGate
-		if showGate then
-			gateRing.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
-			gateRing.Size = UDim2.fromOffset(r * 2, r * 2)
-			-- green when the live target sits inside the gate and a shot would
-			-- be redirected; amber otherwise
-			local inGate = false
-			local aimTarget = silentPos or targetPos
-			if aimTarget then
-				local ang = angleToPoint(cam, aimTarget)
-				inGate = ang ~= nil and ang <= maxA
+		local radius = CONFIG.FOV
+		if gateOn then
+			local r = gateRadiusPx(cam, maxA)
+			-- a cone near/wider than the screen has no useful circle; keep the
+			-- FOV fallback so the ring never vanishes while the toggle is on
+			if r > 4 and r < math.min(vp.X, vp.Y) * 0.5 then
+				radius = r
 			end
-			if gateStroke then
-				gateStroke.Color = inGate and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 190, 70)
+		end
+		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
+		ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
+		ring.Visible = CONFIG.ShowFOV
+		if ringStroke then
+			if gateOn then
+				local inGate = false
+				local aimTarget = silentPos or targetPos
+				if aimTarget then
+					local okR, ray = pcall(function()
+						return cam:ScreenPointToRay(ref.X, ref.Y)
+					end)
+					local dir = okR and ray and ray.Direction or nil
+					if dir and dir.Magnitude > 0.001 then
+						local to = aimTarget - cam.CFrame.Position
+						local len = to.Magnitude
+						if len > 0.01 then
+							local dot = (dir.X * to.X + dir.Y * to.Y + dir.Z * to.Z) / (dir.Magnitude * len)
+							if dot > 1 then
+								dot = 1
+							elseif dot < -1 then
+								dot = -1
+							end
+							inGate = math.deg(math.acos(dot)) <= maxA
+						end
+					end
+				end
+				ringStroke.Color = inGate and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 190, 70)
+			else
+				ringStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
 			end
 		end
 	end
@@ -3248,8 +3224,7 @@ local function buildMenu()
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
-	addToggle("FOV Ring", "ShowFOV")
-	addToggle("Aim Gate Ring", "ShowGate")
+	addToggle("Aim Gate Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
 		if not on then
@@ -5392,8 +5367,6 @@ unload = function()
 		drawGui = nil
 		ring = nil
 		ringStroke = nil
-		gateRing = nil
-		gateStroke = nil
 		hudGui = nil
 	end
 	if menuSG then
@@ -5543,4 +5516,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v78 loaded")
+print("[hsaim] v79 loaded")
