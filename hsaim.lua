@@ -41,6 +41,10 @@ local CONFIG = {
 	SilentRayMaxOrigin = 12, -- studs: shot rays start at the camera, not across the map
 	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
 	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
+	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
+	SilentMaxAngle = 14, -- degrees: only redirect when the real aim is this close to the target
+	SilentAccuracy = 88, -- percent of shot-like rays that get redirected; the rest play out raw
+	SilentJitter = 0.22, -- studs: random offset around the target point so hits are not pixel-identical
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	DebugShots = false, -- draw shot ray line + damage dealt on screen
 	VisualAim = true, -- move the real camera onto the target
@@ -95,6 +99,9 @@ local CONFIG_RANGES = {
 	HeadChance = { 0, 100 },
 	SilentPierceDepth = { 1, 6 },
 	SilentRayMaxOrigin = { 4, 40 },
+	SilentMaxAngle = { 0, 45 },
+	SilentAccuracy = { 10, 100 },
+	SilentJitter = { 0, 1.5 },
 }
 
 -- tostring() is the only reliable read here: v.EnumType.Name throws
@@ -398,30 +405,40 @@ local shotQueue = {}
 local function clearShotDebug()
 	for i = #shotDebug, 1, -1 do
 		local e = shotDebug[i]
-		if e.line then
-			e.line:Destroy()
-		elseif e.label then
+		if e.frame then
+			e.frame:Destroy()
+		end
+		if e.label then
 			e.label:Destroy()
 		end
 		shotDebug[i] = nil
 	end
 end
 
-local SHOT_LINE_THICKNESS = 0.08 -- studs; thin 3D tracer
+-- Tracers used to be 3D Parts in workspace, named and spawned at the exact
+-- moment of firing: a game-side workspace watcher could see them appear and
+-- ban on the shot that followed. Everything now lives in the hidden draw GUI
+-- as plain screen-space Frames, projected each frame.
+local SHOT_LINE_PX = 2
 
 local function recordShot(origin, hitPos, inst)
 	if not (CONFIG.DebugShots and typeof(origin) == "Vector3" and typeof(hitPos) == "Vector3") then
 		return
 	end
 	local dist = (hitPos - origin).Magnitude
-	if dist < 0.05 then
+	if dist < 0.05 or not drawGui then
 		return
 	end
 	-- cap the number of live tracers so automatic fire on mobile cannot keep climbing
 	while #shotDebug >= SHOT_DEBUG_MAX do
 		local old = table.remove(shotDebug, 1)
-		if old and old.line then
-			old.line:Destroy()
+		if old then
+			if old.frame then
+				old.frame:Destroy()
+			end
+			if old.label then
+				old.label:Destroy()
+			end
 		end
 	end
 	local hum, hp0, name = nil, nil, "?"
@@ -450,40 +467,21 @@ local function recordShot(origin, hitPos, inst)
 	end
 	local isCharHit = hum ~= nil and hp0 ~= nil
 	local color = isCharHit and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 180, 70)
-	-- simple 3D tracer: an anchored, non-queryable neon part from origin to
-	-- hitPos. CanQuery=false keeps the game's own raycasts from hitting it.
-	local part = Instance.new("Part")
-	part.Name = "ShotRay"
-	part.Anchored = true
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = false
-	part.CastShadow = false
-	part.Massless = true
-	part.Material = Enum.Material.SmoothPlastic
-	part.Color = color
-	part.Transparency = 0.2
-	part.Size = Vector3.new(SHOT_LINE_THICKNESS, SHOT_LINE_THICKNESS, dist)
-	part.CFrame = CFrame.lookAt(origin + (hitPos - origin) * 0.5, hitPos)
-	part.Parent = workspace
-
-	local tip = Instance.new("Attachment")
-	tip.Name = "Tip"
-	tip.Position = Vector3.new(0, 0, dist * 0.5)
-	tip.Parent = part
-
-	local bill = Instance.new("BillboardGui")
-	bill.Name = "ShotDmg"
-	bill.Adornee = tip
-	bill.Size = UDim2.fromOffset(280, 32)
-	bill.MaxDistance = 800
-	bill.AlwaysOnTop = true
-	bill.LightInfluence = 0
-	bill.Parent = part
+	local frame = Instance.new("Frame")
+	frame.Name = randName()
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.BackgroundColor3 = color
+	frame.BorderSizePixel = 0
+	frame.BackgroundTransparency = 0.2
+	frame.Size = UDim2.fromOffset(0, SHOT_LINE_PX)
+	frame.Visible = false
+	frame.ZIndex = 40
+	frame.Parent = drawGui
 
 	local label = Instance.new("TextLabel")
-	label.Name = "Label"
-	label.Size = UDim2.fromScale(1, 1)
+	label.Name = randName()
+	label.AnchorPoint = Vector2.new(0.5, 0.5)
+	label.Size = UDim2.fromOffset(300, 18)
 	label.BackgroundTransparency = 1
 	label.Font = Enum.Font.Code
 	label.TextSize = 13
@@ -491,7 +489,9 @@ local function recordShot(origin, hitPos, inst)
 	label.TextStrokeTransparency = 0.2
 	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	label.Text = name
-	label.Parent = bill
+	label.Visible = false
+	label.ZIndex = 41
+	label.Parent = drawGui
 
 	shotRecordMade = shotRecordMade + 1
 	shotDebug[#shotDebug + 1] = {
@@ -501,7 +501,7 @@ local function recordShot(origin, hitPos, inst)
 		hum = hum,
 		hp0 = hp0,
 		born = os.clock(),
-		line = part,
+		frame = frame,
 		label = label,
 	}
 end
@@ -628,18 +628,42 @@ local function updateShotDebug(cam)
 		local e = shotDebug[i]
 		local age = now - e.born
 		if age >= SHOT_DEBUG_LIFE then
-			if e.line then
-				e.line:Destroy()
+			if e.frame then
+				e.frame:Destroy()
+			end
+			if e.label then
+				e.label:Destroy()
 			end
 			table.remove(shotDebug, i)
 		else
 			local fade = 1 - age / SHOT_DEBUG_LIFE
-			local part = e.line
+			local frame = e.frame
 			local label = e.label
-			if part and part.Parent then
-				part.Transparency = math.clamp(1 - 0.85 * fade, 0, 1)
-			end
-			if label then
+			if frame and frame.Parent and label and label.Parent then
+				local okA, ax, ay, az = pcall(function()
+					return cam:WorldToViewportPoint(e.origin)
+				end)
+				local okB, bx, by, bz = pcall(function()
+					return cam:WorldToViewportPoint(e.hitPos)
+				end)
+				if okA and okB and az and bz and az > 0 and bz > 0 then
+					local dx, dy = bx - ax, by - ay
+					local len = math.sqrt(dx * dx + dy * dy)
+					if len >= 1 then
+						frame.Visible = true
+						frame.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+						frame.Size = UDim2.fromOffset(len, SHOT_LINE_PX)
+						frame.Rotation = math.deg(math.atan2(dy, dx))
+						frame.BackgroundTransparency = math.clamp(1 - 0.85 * fade, 0, 1)
+					else
+						frame.Visible = false
+					end
+					label.Visible = true
+					label.Position = UDim2.fromOffset(bx, by - 14)
+				else
+					frame.Visible = false
+					label.Visible = false
+				end
 				label.TextTransparency = math.clamp(1 - fade, 0, 1)
 				if e.hum and e.hp0 then
 					if e.done then
@@ -1035,10 +1059,60 @@ local silentShots = 0
 local silentHits = 0
 local silentPierced = 0
 local silentSkipped = 0
+local silentGated = 0 -- shot-like rays left raw by the stealth gates (range/angle/accuracy)
 local silentCarSkip = false
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
 local refreshHookVehicle = function() end
 local setMouseHook = function() end -- installed later, no-op until then
+
+-- Server verdicts on our shots: HitBlocked / HitConfirm are server->client
+-- remotes on Hoodside. A climb in blocked right after silent aim turns on means
+-- the server is rejecting the redirected trajectories (wall/range/aim check),
+-- which is the fingerprint that gets an account banned after a few kills.
+local srvFeedback = { blocked = 0, confirmed = 0, lastBlocked = "none" }
+local srvConns = {}
+do
+	local attached = {}
+	local function attachFeedback(remote)
+		if not remote or attached[remote] then
+			return
+		end
+		local rname = remote.Name
+		if rname ~= "HitBlocked" and rname ~= "HitConfirm" then
+			return
+		end
+		attached[remote] = true
+		pcall(function()
+			local conn = remote.OnClientEvent:Connect(function(...)
+				if rname == "HitBlocked" then
+					srvFeedback.blocked = srvFeedback.blocked + 1
+					local a1 = ...
+					if typeof(a1) == "string" then
+						srvFeedback.lastBlocked = a1
+					elseif typeof(a1) == "Instance" then
+						srvFeedback.lastBlocked = a1.Name
+					else
+						srvFeedback.lastBlocked = tostring(a1)
+					end
+				else
+					srvFeedback.confirmed = srvFeedback.confirmed + 1
+				end
+			end)
+			srvConns[#srvConns + 1] = conn
+		end)
+	end
+	pcall(function()
+		local rs = game:GetService("ReplicatedStorage")
+		local wr = rs:FindFirstChild("WeaponRemotes")
+		if wr then
+			for _, ch in ipairs(wr:GetChildren()) do
+				attachFeedback(ch)
+			end
+			local conn = wr.ChildAdded:Connect(attachFeedback)
+			srvConns[#srvConns + 1] = conn
+		end
+	end)
+end
 
 -- Exposed-part pick for vehicle targets. Piercing the car shell for every
 -- seated shot works client-side, but the server can reproduce the real ray
@@ -3035,6 +3109,7 @@ local function buildMenu()
 	addToggle("Snap Aim", "Snap")
 	addToggle("Silent Aim", "SilentAim")
 	addToggle("Car Wallbang", "CarWallbang")
+	addToggle("Range Clamp (stealth)", "SilentRangeClamp")
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
@@ -3065,6 +3140,15 @@ local function buildMenu()
 	addSlider("Head Chance", 0, 100, 5, "HeadChance", function(v)
 		headStreak = 0
 		return string.format("%d%%", v)
+	end)
+	addSlider("Aim Gate (deg)", 0, 45, 1, "SilentMaxAngle", function(v)
+		return string.format("%d deg", v)
+	end)
+	addSlider("Silent Accuracy", 10, 100, 5, "SilentAccuracy", function(v)
+		return string.format("%d%%", v)
+	end)
+	addSlider("Silent Jitter", 0, 1.5, 0.05, "SilentJitter", function(v)
+		return string.format("%.2f st", v)
 	end)
 
 	-- mobile keyboards have no END key and no console, so the two lifecycle
@@ -4156,9 +4240,11 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped))
+	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped), " gated=", tostring(silentGated))
+	add("server: blocked=", tostring(srvFeedback.blocked), " confirmed=", tostring(srvFeedback.confirmed), " lastBlocked=", tostring(srvFeedback.lastBlocked))
 	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
+	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -4449,6 +4535,80 @@ do
 				return nil
 			end
 			return o, d
+		end
+
+		-- Stealth gates for every redirected shot. A redirect that jumps far off
+		-- the streamed aim direction, reaches past the weapon's own ray length,
+		-- or lands on the exact center of the same part every shot is what gets
+		-- accounts flagged after a few eliminations. Math only: this runs inside
+		-- the namecall hook, so no :Dot / :Cross method calls.
+		local function jitterTarget(origin, target, amount)
+			local dx, dy, dz = target.X - origin.X, target.Y - origin.Y, target.Z - origin.Z
+			local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+			if len < 0.01 or amount <= 0 then
+				return target
+			end
+			local ux, uy, uz = dx / len, dy / len, dz / len
+			local rx, ry, rz = 0, 1, 0
+			if math.abs(uy) > 0.9 then
+				rx, ry, rz = 1, 0, 0
+			end
+			-- t1 = u x r, t2 = u x t1: orthonormal basis facing the shot
+			local t1x, t1y, t1z = uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx
+			local l1 = math.sqrt(t1x * t1x + t1y * t1y + t1z * t1z)
+			if l1 < 0.001 then
+				return target
+			end
+			t1x, t1y, t1z = t1x / l1, t1y / l1, t1z / l1
+			local t2x, t2y, t2z = uy * t1z - uz * t1y, uz * t1x - ux * t1z, ux * t1y - uy * t1x
+			local r = math.sqrt(math.random()) * amount
+			local ang = math.random() * math.pi * 2
+			local a, b = math.cos(ang) * r, math.sin(ang) * r
+			return Vector3.new(
+				target.X + t1x * a + t2x * b,
+				target.Y + t1y * a + t2y * b,
+				target.Z + t1z * a + t2z * b
+			)
+		end
+
+		local function silentAimPoint(origin, origDir)
+			if silentPos == nil or typeof(origDir) ~= "Vector3" then
+				return nil
+			end
+			local target = silentPos
+			local dx, dy, dz = target.X - origin.X, target.Y - origin.Y, target.Z - origin.Z
+			local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+			if dist < 0.01 then
+				return nil
+			end
+			local origLen = origDir.Magnitude
+			if CONFIG.SilentRangeClamp and origLen >= 5 and dist > origLen + 0.01 then
+				-- 5+ means the game passed a real range vector; unit vectors are left alone
+				silentGated = silentGated + 1
+				return nil
+			end
+			local maxA = CONFIG.SilentMaxAngle or 0
+			if maxA > 0 and origLen > 0.001 then
+				local cosA = math.cos(math.rad(maxA))
+				local dot = (origDir.X * dx + origDir.Y * dy + origDir.Z * dz) / (origLen * dist)
+				if dot < cosA then
+					silentGated = silentGated + 1
+					return nil
+				end
+			end
+			local acc = CONFIG.SilentAccuracy
+			if acc and acc < 100 then
+				if math.random() * 100 >= acc then
+					-- let the game's own shot play out raw: real misses in the telemetry
+					silentGated = silentGated + 1
+					return nil
+				end
+			end
+			local jit = CONFIG.SilentJitter or 0
+			if jit > 0 then
+				target = jitterTarget(origin, target, jit)
+			end
+			return target
 		end
 
 		-- Hoodside raycasts ~25k times per session for stairs/movement, all
@@ -4805,8 +4965,9 @@ do
 				if self == Workspace and not internalRay and not cameraCall then
 					local origin, dir, params = ...
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
-						local nd = silentPos - origin
-						if nd.Magnitude > 0.01 then
+						local aim = silentAimPoint(origin, dir)
+						local nd = aim and (aim - origin) or nil
+						if nd and nd.Magnitude > 0.01 then
 							silentShots = silentShots + 1
 							local vehicle = silentVehicle or (silentChar and learnedVehicle[silentChar]) or nil
 							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, hookOwnVehicle)
@@ -4839,8 +5000,9 @@ do
 				if not internalRay and not cameraCall then
 					local ray = ...
 					if typeof(ray) == "Ray" and looksLikeShot(ray.Origin, ray.Direction) then
-						local nd = silentPos - ray.Origin
-						if nd.Magnitude > 0.01 then
+						local aim = silentAimPoint(ray.Origin, ray.Direction)
+						local nd = aim and (aim - ray.Origin) or nil
+						if nd and nd.Magnitude > 0.01 then
 							return oldNamecall(self, Ray.new(ray.Origin, nd), select(2, ...))
 						end
 					end
@@ -5005,6 +5167,12 @@ unload = function()
 		conn:Disconnect()
 	end
 	menuConns = {}
+	for _, conn in ipairs(srvConns) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	srvConns = {}
 
 	clearEsp()
 	if espRoot then
@@ -5166,4 +5334,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v75 loaded")
+print("[hsaim] v76 loaded")
