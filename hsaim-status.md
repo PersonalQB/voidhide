@@ -2,14 +2,14 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-19 (`v78`: Aim Gate Ring around the crosshair showing the SilentMaxAngle cone; pushed to `main`)
+Last reviewed: 2026-12-19 (`v79`: single Aim Gate Ring replaces the separate FOV ring, positioned by FOVMode like FOV ring; pushed)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v78`** (print `[hsaim] v78 loaded` only).
-- **GitHub `main` raw serves: `v78`** (pushed `5032da9` + follow-up `4ad4c6a`; raw verified 2026-12-19 serves `print("[hsaim] v78 loaded")`, sha256 `47162538…93483` matches commit `5032da9`; raw CDN had not yet picked up the 2-line unload nil-cleanup in `4ad4c6a` at check time).
-- **Loadstring IS up to date with local code: YES** (v78).
-- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=78"))()`
+- **Local `hsaim.lua` version: `v79`** (print `[hsaim] v79 loaded` only).
+- **GitHub `main` raw serves: `v79`** (pushed `5dda9d4`; raw verified 2026-12-19 serving `print("[hsaim] v79 loaded")`, sha256 `2DD90B72…645CE` matches local).
+- **Loadstring IS up to date with local code: YES** (v79).
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=79"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -20,7 +20,17 @@ Last reviewed: 2026-12-19 (`v78`: Aim Gate Ring around the crosshair showing the
 
 ## Current task (open)
 
-**v78 (pushed `5032da9`, follow-up `4ad4c6a`; raw verified serving v78) — Aim Gate Ring replaces the "useless" silent-aim circle with a visual of the actual gate.**
+**v79 (pushed `5dda9d4`; raw verified serving v79) — one ring instead of two; the ring is now the Aim Gate Ring and follows FOVMode like the old FOV ring.**
+
+- Removed the second `gateRing`/`gateStroke` Frame and the `ShowGate` config key/toggle. The single existing `ring` (`ShowFOV` toggle, now labeled `Aim Gate Ring`) does both jobs.
+- Same positioning as the old FOV ring: `ring.Position = ref` where `ref = referencePoint(cam, isCenterMode())` (FOVMode Auto/Center/Cursor).
+- Radius: when `SilentAim` and `SilentMaxAngle > 0`, radius = `gateRadiusPx(cam, SilentMaxAngle)` (cone projected via vertical FOV, recomputed every frame); if that radius is <=4px or >= half the smaller viewport dimension, falls back to `CONFIG.FOV` px. When the gate is off (Silent Aim off or angle 0) the ring is the old white/green pixel FOV ring (radius `CONFIG.FOV`).
+- Color: gate on -> green when the target is within `SilentMaxAngle` of the camera ray through `ref` (`cam:ScreenPointToRay(ref.X, ref.Y).Direction` vs camera->`silentPos or targetPos`), amber otherwise. Gate off -> old white/green based on `targetPart`.
+- Only one `UIStroke`/`Frame` is created in `drawGui`; unload nils `ring`/`ringStroke`; `angleToPoint` helper removed; `gateRadiusPx` kept. Print bumped to `v79`; luaparser syntax ok.
+
+Live verify v79: only one circle visible; it sits at cursor in Cursor mode and center in Center/Auto-locked like before; it resizes with ADS FOV; turns green when target inside gate; toggle `Aim Gate Ring` hides/shows it; Silent Aim off or gate 0 gives the plain pixel ring.
+
+**Prior: v78 (pushed `5032da9`, follow-up `4ad4c6a`; raw verified serving v78) — Aim Gate Ring replaces the "useless" silent-aim circle with a visual of the actual gate.**
 
 User asked for a circle that displays the aim angle, since the FOV ring does not reflect the `SilentMaxAngle` gate. v78 adds a second screen-space ring (`gateRing`, `drawGui`, hidden container):
 - Centered on the camera axis (viewport center: `vp.X*0.5, vp.Y*0.5`), radius = `tan(rad(SilentMaxAngle)) * focal`, with `focal = (vp.Y*0.5)/tan(rad(FieldOfView)/2)` (Camera.FieldOfView is vertical), recomputed every render frame so ADS/zoom/FOV changes resize it automatically.
@@ -133,7 +143,7 @@ Hoodside aim assist: FOV-based visual aim (camera steering through mouse deltas)
 3. `CONFIG` table — all persisted settings and their defaults
 4. Config persistence: `CONFIG_RANGES`, `encodeValue` / `decodeValue` (enum via `tostring`, no `EnumType.Name`), `enumParts`, `MEM` in-session cache (`getgenv().hsaim_mem`), `applyConfig`, `parseConfig`, `saveConfig` (per-value pcall, read-back verify, `getgenv().hsaim_config_ok`), `loadConfig` (file then memory on top, junk validation), `scheduleSave` (0.25s debounce)
 5. `configLoaded` + startup load
-6. GUI helpers (`make`, `drawGui`: FOV ring frame + stroke, Aim Gate ring frame + stroke, HUD label)
+6. GUI helpers (`make`, `drawGui`: single Aim Gate / FOV ring frame + stroke, HUD label)
 7. Aim helpers: `isCenterMode`, `realMouseLocation` (`internalRef` guard), `referencePoint`
 8. Aim part picking: `randomPart` (weak table), `headStreak`, `bodyPart`, `headPart`, `rollPart`
 9. `isDead` (Humanoid `Dead` state first, health only as fallback), `resolve` (filters self, dead, team, 3D range, screen FOV ring, optional wall ray)
@@ -204,7 +214,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 - **Console output (v75)**: the script prints exactly one line, `[hsaim] v75 loaded`. Nothing else is written to `print`/`warn`, so a hooked output logger or console glance no longer reveals aim/silent-aim/ESP features or config state.
 - **Instance hygiene (v74; corrected in v76)**: draw GUI, menu, debug panel, ESP Highlights + Billboards live under `gethui()`/`CoreGui` with random names and `Adornee`, never in `PlayerGui` or player characters. v74 had missed the Debug Shots 3D tracer Parts (`ShotRay` + Attachment + BillboardGui) which were parented to `workspace` at shot time; v76 replaced them with hidden screen-space Frames/labels so nothing hsaim creates is ever in workspace. World item/car ESP removed (their workspace Highlights and 900-node scan are gone).
 - **Ban hardening (v76/v77, v77 local)**: silent aim never stretches past the game's own ray length, only redirects when real aim is within `SilentMaxAngle` degrees of the target (now 10), leaves `100 - SilentAccuracy` % of shots raw (now 12%), and jitters hit points by `SilentJitter` studs (now 0.22). v77 additionally rewrites `WeaponRemotes.Fire` arg[2] to the redirected hit direction so the server's Fire trajectory matches the hit instead of pointing along the old camera aim. `server: blocked= confirmed=` in F8 shows whether the server is rejecting redirected shots (`HitBlocked`/`HitConfirm`); `telemetry:`/`aimstream:` expose what Fire arg[4] and `Aim`/`Track`/`AimSync` carry and how far Fire direction is from camera aim / aim stream / silent target.
-- **Aim Gate Ring (v78, pushed)**: a second circle around the crosshair shows the actual `SilentMaxAngle` cone converted to pixels from the camera's vertical FOV, so you can see whether a target is inside the silent-aim gate (green) or will play out raw (amber). Separate persisted toggle `Aim Gate Ring` (`ShowGate`, default on); hidden when gate is 0 or Silent Aim is off; rescales live on ADS/zoom/FOV change.
+- **Aim Gate Ring (v78, v79 single-ring)**: the old FOV ring is now the aim gate ring. It follows the same FOVMode point (center/cursor) and size rules as before, but when Silent Aim + `SilentMaxAngle` are active its radius is the angle cone projected through camera FOV (green inside gate, amber outside); gate off falls back to the pixel FOV ring. One persisted toggle `Aim Gate Ring` (`ShowFOV`).
 - **Inventory viewer v71 (pushed `a36896d`, raw verified)**: adds an `OTHERS (visible equipment only)` section to the carried view. For every other player it shows `holding <key>` (from `WeaponId` on Character/Player or the `Weapon` model/attribute), `driving <model>` (from `Humanoid.SeatPart.Parent`), and any actually replicated tools/folders via `invCollect`. Other players' bags are server-side and never sent to this client, so their carried slots cannot be shown. Header status line now reads `others: visible equipment only - their bags stay server-side`.
 - **Inventory viewer v70/v71 (auto sync removed in v74)**: `inv` tab still listens to `Remotes.Data.OnClientEvent("carried", ...)` and shows own carried slots + `OTHERS (visible equipment only)`. The v70 same-slot `inv.move` auto-sync burst is gone (it fired up to 17 `InvokeServer` calls on load/tab-open/refresh); `getgenv().hsaim_inv.sync()` remains manual only, `syncState()` stays `idle` until called. `refresh` just re-renders; equip/unequip once to trigger a push.
 - **Shot path measured, not guessed**: a purpose-built probe (`hsprobe.lua`) counted live engine calls; no decompiling needed (decompiling 42,570 ModuleScripts crashed the mobile client twice).
@@ -306,6 +316,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-19** - v79 pushed to `main` (`5dda9d4`; raw verified serving v79, sha256 matches local): single ring. Dropped `gateRing`/`gateStroke` and `ShowGate`; the one `ring` (toggle `ShowFOV`, label now `Aim Gate Ring`) follows `FOVMode` positioning (`ref`) and shows the `SilentMaxAngle` cone when gate active, green inside gate (angle from `cam:ScreenPointToRay(ref)` to `silentPos or targetPos`), amber outside, FOV-px fallback when gate off or cone unusable. Removed `angleToPoint`; print `v79`; luaparser ok.
 - **2026-12-19** - v78 pushed to `main` (`5032da9`, follow-up `4ad4c6a`; raw verified serving v78): Aim Gate Ring. New hidden `gateRing`/`gateStroke` Frame under `drawGui` + persisted `CONFIG.ShowGate` (default true) + menu toggle `Aim Gate Ring`. Radius computed from `SilentMaxAngle` and camera vertical FOV (`gateRadiusPx`), centered on viewport center; color green when `angleToPoint(cam, silentPos or targetPos) <= SilentMaxAngle`, amber otherwise; hidden when gate is 0, SilentAim off, toggle off, or cone exceeds half the smaller viewport dimension. FOV ring untouched. Print bumped to `v78`. luaparser syntax ok; not pushed.
 - **2026-12-19** - v77 pushed to `main` (`7b1d7f8`, raw verified serving v77, sha256 matches local): real detection fix after user clarified bans predate Debug Shots. Rewrites `WeaponRemotes.Fire` arg[2] to the redirected hit direction (origin+time matched from the silent Raycast, `table.pack`/`unpack` forward, namecall-free); stealth defaults `SilentMaxAngle=10`, `SilentAccuracy=88`, `SilentJitter=0.22`; adds F8 `telemetry:` (`fireDir.AimCam/Silent/AimStream`, `a4`, `rewritten`) and `aimstream:` (`Aim`/`Track`/`AimSync` arg sample + dot with camera) plus `rewrites=` on the silent line. Print bumped to `v77`. luaparser syntax ok.
 - **2026-12-19** - v76 pushed to `main` (`8d264e2`, raw verified serving v76, sha256 matches local): ban/detection hardening. Removed workspace `ShotRay` Part tracers from Debug Shots (now 2D Frames + labels under hidden `drawGui`); added silent aim stealth gates (`SilentRangeClamp` default true, `SilentMaxAngle` 14 deg, `SilentAccuracy` 88%, `SilentJitter` 0.22 studs) inside `silentAimPoint` applied to `Raycast`/`FindPartOnRay*`, with `silentGated` counter; added `WeaponRemotes.HitBlocked`/`HitConfirm` OnClientEvent listeners + F8 `server:` line; menu toggle/sliders; F8 `gated=`/`stealth:` lines. Print bumped to `v76`. luaparser syntax ok.
