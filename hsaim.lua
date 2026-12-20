@@ -42,7 +42,7 @@ local CONFIG = {
 	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
 	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
 	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
-	SilentMaxAngle = 14, -- degrees: only redirect when the real aim is this close to the target
+	SilentMaxAngle = 10, -- degrees: only redirect when the real aim is this close to the target (0 = off)
 	SilentAccuracy = 88, -- percent of shot-like rays that get redirected; the rest play out raw
 	SilentJitter = 0.22, -- studs: random offset around the target point so hits are not pixel-identical
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
@@ -1060,6 +1060,8 @@ local silentHits = 0
 local silentPierced = 0
 local silentSkipped = 0
 local silentGated = 0 -- shot-like rays left raw by the stealth gates (range/angle/accuracy)
+local silentFireRewrites = 0 -- Fire remotes whose direction was aligned to the redirected hit
+local lastSilentShot = nil -- { origin, hit, at } of the last redirected Raycast that hit the target
 local silentCarSkip = false
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
 local refreshHookVehicle = function() end
@@ -1071,6 +1073,62 @@ local setMouseHook = function() end -- installed later, no-op until then
 -- which is the fingerprint that gets an account banned after a few kills.
 local srvFeedback = { blocked = 0, confirmed = 0, lastBlocked = "none" }
 local srvConns = {}
+
+-- Shot telemetry for F8: what the game's streamed aim remotes carry and whether
+-- the Fire direction points at the same place as the camera aim / aim stream /
+-- silent target. Used to tell which server-side check is flagging the account.
+-- fmtShort runs inside the namecall hook: property reads and plain functions only.
+local shotTelemetry = {
+	fireAt = -1e9,
+	fireArgc = 0,
+	fireA4 = "none",
+	fireAimDot = "n/a",
+	fireSilentDot = "n/a",
+	fireAimStreamDot = "n/a",
+	fireRewritten = false,
+	aimRemote = "none",
+	aimAt = -1e9,
+	aimArgc = 0,
+	aimVec = "none",
+	aimVecDotCam = "n/a",
+	aimSample = "none",
+	aimVecRaw = nil,
+}
+
+local function fmtShort(v, depth)
+	local tv = typeof(v)
+	if tv == "Vector3" then
+		return string.format("V3(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
+	elseif tv == "Instance" then
+		local ok, n = pcall(function()
+			return v.Name
+		end)
+		return "Inst:" .. (ok and tostring(n) or "?")
+	elseif type(v) == "table" and (depth or 0) < 2 then
+		local parts, n = {}, 0
+		for k, val in pairs(v) do
+			n = n + 1
+			if n > 8 then
+				parts[#parts + 1] = "..."
+				break
+			end
+			parts[#parts + 1] = tostring(k) .. "=" .. fmtShort(val, (depth or 0) + 1)
+		end
+		return "{" .. table.concat(parts, ",") .. "}"
+	end
+	return tostring(v)
+end
+
+local function dotUnit(a, b)
+	if typeof(a) ~= "Vector3" or typeof(b) ~= "Vector3" then
+		return nil
+	end
+	local am, bm = a.Magnitude, b.Magnitude
+	if am < 0.0001 or bm < 0.0001 then
+		return nil
+	end
+	return (a.X * b.X + a.Y * b.Y + a.Z * b.Z) / (am * bm)
+end
 do
 	local attached = {}
 	local function attachFeedback(remote)
@@ -4240,8 +4298,10 @@ local function collectDump()
 	add("mouse real=", tostring(realMouseLocation()), " mouse.X/Y=", tostring(mouse.X), ",", tostring(mouse.Y))
 	add("camera: type=", tostring(cam and cam.CameraType), " fov=", tostring(cam and cam.FieldOfView), " vp=", tostring(cam and cam.ViewportSize))
 	add("state: aiming=", tostring(aiming), " target=", tostring(locked and locked.Name), " silentPos=", tostring(silentPos), " silentScreen=", tostring(silentScreen))
-	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped), " gated=", tostring(silentGated))
+	add("silent: vehicle=", tostring(silentVehicle and silentVehicle.Name or "none"), " char=", tostring(silentChar and silentChar.Name or "none"), " shots=", tostring(silentShots), " hits=", tostring(silentHits), " pierced=", tostring(silentPierced), " skipped=", tostring(silentSkipped), " gated=", tostring(silentGated), " rewrites=", tostring(silentFireRewrites))
 	add("server: blocked=", tostring(srvFeedback.blocked), " confirmed=", tostring(srvFeedback.confirmed), " lastBlocked=", tostring(srvFeedback.lastBlocked))
+	add("telemetry: fireAgo=", string.format("%.2f", os.clock() - shotTelemetry.fireAt), " argc=", tostring(shotTelemetry.fireArgc), " fireDir.AimCam=", tostring(shotTelemetry.fireAimDot), " fireDir.Silent=", tostring(shotTelemetry.fireSilentDot), " fireDir.AimStream=", tostring(shotTelemetry.fireAimStreamDot), " rewritten=", tostring(shotTelemetry.fireRewritten), " a4=", tostring(shotTelemetry.fireA4))
+	add("aimstream: remote=", tostring(shotTelemetry.aimRemote), " ago=", string.format("%.2f", os.clock() - shotTelemetry.aimAt), " argc=", tostring(shotTelemetry.aimArgc), " vec=", tostring(shotTelemetry.aimVec), " vec.AimCam=", tostring(shotTelemetry.aimVecDotCam), " args=", tostring(shotTelemetry.aimSample))
 	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter))
@@ -4908,8 +4968,71 @@ do
 			-- within the window is the one that gets drawn
 			if method == "FireServer" or method == "InvokeServer" then
 				local argc = select("#", ...)
-				local a1, a2 = ...
+				local a1, a2, a3, a4 = ...
 				lastFireRemoteName = remoteLabel(self)
+				local rewriteDir = nil
+				-- measured Hoodside remotes: Fire(origin, dir, ts, {...}) is the shot;
+				-- Aim / Track / AimSync stream aim at 30-60 Hz and are sampled for F8
+				local okLeaf, leaf = pcall(function()
+					return self.Name
+				end)
+				local pname = ""
+				if okLeaf then
+					local pp = self.Parent
+					if pp then
+						pname = pp.Name or ""
+					end
+				end
+				local camNow = Workspace.CurrentCamera
+				if okLeaf and leaf == "Fire" and pname == "WeaponRemotes" then
+					local fd = (typeof(a2) == "Vector3" and a2.Magnitude > 0.0001) and a2 or nil
+					shotTelemetry.fireAt = os.clock()
+					shotTelemetry.fireArgc = argc
+					shotTelemetry.fireA4 = fmtShort(a4, 0)
+					shotTelemetry.fireRewritten = false
+					local dCam = (fd and camNow) and dotUnit(fd, camNow.CFrame.LookVector) or nil
+					shotTelemetry.fireAimDot = dCam and string.format("%.3f", dCam) or "n/a"
+					local sdir = (fd and silentPos and typeof(a1) == "Vector3") and (silentPos - a1) or nil
+					local dSil = sdir and dotUnit(fd, sdir) or nil
+					shotTelemetry.fireSilentDot = dSil and string.format("%.3f", dSil) or "n/a"
+					local dStream = (fd and shotTelemetry.aimVecRaw) and dotUnit(fd, shotTelemetry.aimVecRaw) or nil
+					shotTelemetry.fireAimStreamDot = dStream and string.format("%.3f", dStream) or "n/a"
+					-- Align the outgoing Fire direction with the redirected hit. The game
+					-- builds Fire from its own (camera) aim dir, so without this a silent
+					-- shot goes to the server aimed away from the victim while the hit info
+					-- says otherwise; with it, dir + hit agree and stay within the aim gate.
+					local sh = lastSilentShot
+					if sh then
+						if os.clock() - sh.at > 0.35 then
+							lastSilentShot = nil
+						elseif typeof(a1) == "Vector3" and typeof(a2) == "Vector3" and (a1 - sh.origin).Magnitude <= 0.25 then
+							local toHit = sh.hit - a1
+							if toHit.Magnitude > 0.05 and a2.Magnitude > 0.0001 then
+								rewriteDir = toHit.Unit * a2.Magnitude
+								lastSilentShot = nil
+								silentFireRewrites = silentFireRewrites + 1
+								shotTelemetry.fireRewritten = true
+							end
+						end
+					end
+				elseif okLeaf and (leaf == "Aim" or leaf == "Track" or leaf == "AimSync") and pname == "WeaponRemotes" then
+					local v = nil
+					if typeof(a1) == "Vector3" then
+						v = a1
+					elseif typeof(a2) == "Vector3" then
+						v = a2
+					elseif typeof(a3) == "Vector3" then
+						v = a3
+					end
+					shotTelemetry.aimRemote = leaf
+					shotTelemetry.aimAt = os.clock()
+					shotTelemetry.aimArgc = argc
+					shotTelemetry.aimVecRaw = v
+					shotTelemetry.aimVec = v and fmtShort(v, 0) or "none"
+					local dCam = (v and camNow) and dotUnit(v, camNow.CFrame.LookVector) or nil
+					shotTelemetry.aimVecDotCam = dCam and string.format("%.3f", dCam) or "n/a"
+					shotTelemetry.aimSample = fmtShort(a1, 0) .. " | " .. fmtShort(a2, 0) .. " | " .. fmtShort(a3, 0)
+				end
 				if isShotRemote(self, argc, a1, a2) then
 					lastShotRemoteName = lastFireRemoteName
 					lastFireAt = os.clock()
@@ -4924,6 +5047,11 @@ do
 					else
 						lastFireConsumed = commitShotIfFresh()
 					end
+				end
+				if rewriteDir then
+					local packed = table.pack(...)
+					packed[2] = rewriteDir
+					return oldNamecall(self, table.unpack(packed, 1, packed.n))
 				end
 			end
 			if silentPos == nil then
@@ -4985,6 +5113,7 @@ do
 							local inst = res.Instance
 							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
+								lastSilentShot = { origin = origin, hit = res.Position, at = os.clock() }
 							end
 							if CONFIG.DebugShots then
 								bufferShot(origin, dir, res.Position, inst)
@@ -5334,4 +5463,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v76 loaded")
+print("[hsaim] v77 loaded")
