@@ -51,6 +51,7 @@ local CONFIG = {
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
 	ShowFOV = true,
+	ShowGate = true, -- draw the silent-aim angle gate as a circle around the crosshair
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
 	MenuKey = Enum.KeyCode.RightShift,
@@ -322,6 +323,8 @@ local configLoaded = loadConfig()
 local drawGui
 local ring
 local ringStroke
+local gateRing
+local gateStroke
 local hudGui
 
 do
@@ -352,6 +355,25 @@ do
 	corner.CornerRadius = UDim.new(0.5, 0)
 	corner.Parent = ring
 	ring.Parent = sg
+
+	-- aim-gate ring: shows the SilentMaxAngle cone around the camera axis, so
+	-- you can see whether a target is close enough for silent aim to redirect
+	-- (inside = green) or will be left to play out raw (outside = amber)
+	gateRing = Instance.new("Frame")
+	gateRing.Name = "Gate"
+	gateRing.AnchorPoint = Vector2.new(0.5, 0.5)
+	gateRing.BackgroundTransparency = 1
+	gateRing.BorderSizePixel = 0
+	gateRing.Visible = CONFIG.ShowGate
+	gateStroke = Instance.new("UIStroke")
+	gateStroke.Color = Color3.fromRGB(255, 190, 70)
+	gateStroke.Thickness = 2
+	gateStroke.Transparency = 0.35
+	gateStroke.Parent = gateRing
+	local gateCorner = Instance.new("UICorner")
+	gateCorner.CornerRadius = UDim.new(0.5, 0)
+	gateCorner.Parent = gateRing
+	gateRing.Parent = sg
 
 	hudGui = Instance.new("TextLabel")
 	hudGui.Name = "Hud"
@@ -2396,6 +2418,32 @@ local function steerMouse(pos)
 	return true
 end
 
+-- Screen radius (px) of a cone of `deg` half-angle around the camera axis.
+-- Camera.FieldOfView is vertical, so focal = (viewportHeight/2)/tan(fov/2).
+local function gateRadiusPx(cam, deg)
+	local vp = cam.ViewportSize
+	local fov = tonumber(cam.FieldOfView) or 70
+	local focal = (vp.Y * 0.5) / math.tan(math.rad(fov) * 0.5)
+	return math.tan(math.rad(deg)) * focal
+end
+
+-- Angle (deg) between the camera's forward axis and a world point.
+local function angleToPoint(cam, pos)
+	local to = pos - cam.CFrame.Position
+	local len = to.Magnitude
+	if len < 0.01 then
+		return nil
+	end
+	local f = cam.CFrame.LookVector
+	local dot = (f.X * to.X + f.Y * to.Y + f.Z * to.Z) / len
+	if dot > 1 then
+		dot = 1
+	elseif dot < -1 then
+		dot = -1
+	end
+	return math.deg(math.acos(dot))
+end
+
 local function render(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then
@@ -2531,6 +2579,35 @@ local function render(dt)
 		end
 	end
 	setMouseHook(CONFIG.SilentAim)
+
+	if gateRing then
+		local maxA = CONFIG.SilentMaxAngle or 0
+		local showGate = CONFIG.ShowGate and CONFIG.SilentAim and maxA > 0
+		local vp = cam.ViewportSize
+		local r = showGate and gateRadiusPx(cam, maxA) or 0
+		-- a cone wider than the screen is meaningless; hide instead of a
+		-- ring that sits off-screen
+		if showGate and r >= math.min(vp.X, vp.Y) * 0.5 then
+			showGate = false
+		end
+		gateRing.Visible = showGate
+		if showGate then
+			gateRing.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
+			gateRing.Size = UDim2.fromOffset(r * 2, r * 2)
+			-- green when the live target sits inside the gate and a shot would
+			-- be redirected; amber otherwise
+			local inGate = false
+			local aimTarget = silentPos or targetPos
+			if aimTarget then
+				local ang = angleToPoint(cam, aimTarget)
+				inGate = ang ~= nil and ang <= maxA
+			end
+			if gateStroke then
+				gateStroke.Color = inGate and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 190, 70)
+			end
+		end
+	end
+
 	-- an overlay error must never abort render mid-frame and leave the camera pinned
 	local okDraw, errDraw = pcall(updateShotDebug, cam)
 	if not okDraw then
@@ -3172,6 +3249,7 @@ local function buildMenu()
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
 	addToggle("FOV Ring", "ShowFOV")
+	addToggle("Aim Gate Ring", "ShowGate")
 	addToggle("HUD", "ShowHUD")
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
 		if not on then
@@ -5463,4 +5541,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v77 loaded")
+print("[hsaim] v78 loaded")
