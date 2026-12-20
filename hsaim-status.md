@@ -7,8 +7,8 @@ Last reviewed: 2026-12-18 (`v75`: console noise removed - only a bare version pr
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v77`** (print `[hsaim] v77 loaded` only).
-- **GitHub `main` raw serves: `v77`** (pushing 2026-12-19 on top of `89b8c1b`). Raw verify pending.
-- **Loadstring IS up to date with local code: YES** (once raw verify passes).
+- **GitHub `main` raw serves: `v77`** (pushed `7b1d7f8`, raw verified 2026-12-19: serves `print("[hsaim] v77 loaded")`, sha256 matches local `B7E7A44A…D392`).
+- **Loadstring IS up to date with local code: YES**.
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=77"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -294,7 +294,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-19** - v77 pushed to `main` (raw verify pending): real detection fix after user clarified bans predate Debug Shots. Rewrites `WeaponRemotes.Fire` arg[2] to the redirected hit direction (origin+time matched from the silent Raycast, `table.pack`/`unpack` forward, namecall-free); tightens stealth defaults to `SilentMaxAngle=4`, `SilentAccuracy=82`, `SilentJitter=0.28`; adds F8 `telemetry:` (`fireDir.AimCam/Silent/AimStream`, `a4`, `rewritten`) and `aimstream:` (`Aim`/`Track`/`AimSync` arg sample + dot with camera) plus `rewrites=` on the silent line. Print bumped to `v77`. luaparser syntax ok.
+- **2026-12-19** - v77 pushed to `main` (`7b1d7f8`, raw verified serving v77, sha256 matches local): real detection fix after user clarified bans predate Debug Shots. Rewrites `WeaponRemotes.Fire` arg[2] to the redirected hit direction (origin+time matched from the silent Raycast, `table.pack`/`unpack` forward, namecall-free); tightens stealth defaults to `SilentMaxAngle=4`, `SilentAccuracy=82`, `SilentJitter=0.28`; adds F8 `telemetry:` (`fireDir.AimCam/Silent/AimStream`, `a4`, `rewritten`) and `aimstream:` (`Aim`/`Track`/`AimSync` arg sample + dot with camera) plus `rewrites=` on the silent line. Print bumped to `v77`. luaparser syntax ok.
 - **2026-12-19** - v76 pushed to `main` (`8d264e2`, raw verified serving v76, sha256 matches local): ban/detection hardening. Removed workspace `ShotRay` Part tracers from Debug Shots (now 2D Frames + labels under hidden `drawGui`); added silent aim stealth gates (`SilentRangeClamp` default true, `SilentMaxAngle` 14 deg, `SilentAccuracy` 88%, `SilentJitter` 0.22 studs) inside `silentAimPoint` applied to `Raycast`/`FindPartOnRay*`, with `silentGated` counter; added `WeaponRemotes.HitBlocked`/`HitConfirm` OnClientEvent listeners + F8 `server:` line; menu toggle/sliders; F8 `gated=`/`stealth:` lines. Print bumped to `v76`. luaparser syntax ok.
 - **2026-12-19** - v75 pushed to `main` together with v74 (`f63fe80`, raw verified serving v75, sha256 matches local). v74 detection-surface trim + v75 console-noise trim are now live for the loadstring (`?v=75`). Live tests for v74/v75 still pending (see Immediate 0).
 - **2026-12-18** - v75 (local only, NOT pushed): console-noise trim. All `warn(...)` calls removed (already-loaded, menu build failure, no-metamethod-hook, reload fetch/source/run failures, reload hang watchdog) and all diagnostic prints removed (`dumpInfo` no longer echoes to console, unload no longer prints). The single startup line is now just `print("[hsaim] v75 loaded")` — no feature list, no config state. luaparser syntax ok; not pushed.
