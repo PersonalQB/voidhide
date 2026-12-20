@@ -7,8 +7,8 @@ Last reviewed: 2026-12-18 (`v75`: console noise removed - only a bare version pr
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v75`** (print `[hsaim] v75 loaded` only).
-- **GitHub `main` raw serves: `v75`** (pushed 2026-12-19, v74 + v75 together on top of `5e347e3`). Pending raw verify.
-- **Loadstring IS up to date with local code: YES** (once raw verify passes).
+- **GitHub `main` raw serves: `v75`** (pushed `f63fe80`, raw verified 2026-12-19: bytes match local sha256, v74 + v75 together on top of `5e347e3`).
+- **Loadstring IS up to date with local code: YES**.
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=75"))()`
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
@@ -253,7 +253,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-19** - v75 pushed to `main` together with v74 (raw verified v75). v74 detection-surface trim + v75 console-noise trim are now live for the loadstring (`?v=75`). Live tests for v74/v75 still pending (see Immediate 0).
+- **2026-12-19** - v75 pushed to `main` together with v74 (`f63fe80`, raw verified serving v75, sha256 matches local). v74 detection-surface trim + v75 console-noise trim are now live for the loadstring (`?v=75`). Live tests for v74/v75 still pending (see Immediate 0).
 - **2026-12-18** - v75 (local only, NOT pushed): console-noise trim. All `warn(...)` calls removed (already-loaded, menu build failure, no-metamethod-hook, reload fetch/source/run failures, reload hang watchdog) and all diagnostic prints removed (`dumpInfo` no longer echoes to console, unload no longer prints). The single startup line is now just `print("[hsaim] v75 loaded")` — no feature list, no config state. luaparser syntax ok; not pushed.
 - **2026-12-18** - v74 (local only, NOT pushed): detection-surface trim. Removed world Item ESP and Car ESP entirely (`CONFIG.ItemESP`/`CarESP`, catalog builders, workspace scan, `makeItemEsp`/`updateItemEsp`, menu toggles, `registerItemKey` calls, unload clear). Added `hiddenContainer()` (`gethui()` else `CoreGui`; no PlayerGui fallback) + `randName()`; draw GUI, menu, debug panel, and the new hidden `espRoot` Folder all parent there with random instance names. Player ESP `Highlight` + both `BillboardGui`s now parent to `espRoot` with `Adornee = char`/`head` instead of the target character; random names replace `hsaim_*`. Removed the `invSync` auto-burst on load / refresh / tab open (kept `invSync` manual via API; `invSyncState` stays idle until called). Print bumped to `v74`. luaparser syntax ok; not pushed.
 - **2026-12-18** - v73 (local only, NOT pushed): split world item ESP from car ESP. `ITEM_CATALOG_FOLDERS` no longer includes `CarBodies`; cars live in their own `CAR_CATALOG_FOLDERS` + `carCatalogNames`. `itemMatches` now returns `"item"` / `"car"` / `nil` (name or `key`/`itemkey`/`itemtype`/`item` attr value matching a car catalog key => car, checked before item attrs). New `CONFIG.CarESP` (default true) + aim-page toggle `Car ESP (vehicle bodies)`; cars get a cyan cham/label with `[car]` suffix, items stay amber. Dropped `Tool`s in Workspace/folders now show (backpack tools under a Player still skipped), and models with a `ProximityPrompt`/`ClickDetector` descendant count as pickup items. `clearItemEsp(kind)` clears one kind or all; `updateItemEsp` creates/prunes per-kind by toggle. Print bumped to `v73`. luaparser syntax ok; not pushed.
