@@ -15,7 +15,6 @@ if getgenv().hsaim_loaded then
 	if type(oldUnload) == "function" then
 		pcall(oldUnload)
 	else
-		warn("[hsaim] already loaded")
 		return
 	end
 end
@@ -47,8 +46,6 @@ local CONFIG = {
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
-	ItemESP = true, -- world pickup items: catalog names, item attributes, pickup prompts
-	CarESP = true, -- vehicle bodies from the CarBodies catalog (separate from items)
 	ShowFOV = true,
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
@@ -56,6 +53,32 @@ local CONFIG = {
 }
 
 local LocalPlayer = Players.LocalPlayer
+
+-- Keep every instance we create out of the game-visible DataModel (PlayerGui,
+-- player characters, workspace models). gethui()/CoreGui are not reachable by
+-- ordinary LocalScripts; if neither is available the GUI just stays unparented.
+local function hiddenContainer()
+	local ok, hui = pcall(function()
+		return gethui()
+	end)
+	if ok and hui then
+		return hui
+	end
+	local ok2, cg = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if ok2 and cg then
+		return cg
+	end
+	return nil
+end
+
+local HIDDEN = hiddenContainer()
+
+-- Random instance names so nothing the game can enumerate is a fixed fingerprint.
+local function randName()
+	return string.format("%x", math.random(0x100000, 0x7fffffff))
+end
 
 ---------------------------------------------------------------------------
 -- config persistence: hsaim_config.txt next to the executor workspace
@@ -295,27 +318,15 @@ local ringStroke
 local hudGui
 
 do
-	local ok, hui = pcall(function()
-		return gethui()
-	end)
-	local dest = (ok and hui) or game:GetService("CoreGui")
-
-	local sg
-	local built = pcall(function()
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_draw"
-		sg.ResetOnSpawn = false
-		sg.IgnoreGuiInset = true
-		sg.DisplayOrder = 100
-		sg.Parent = dest
-	end)
-	if not built or not sg then
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_draw"
-		sg.ResetOnSpawn = false
-		sg.IgnoreGuiInset = true
-		sg.DisplayOrder = 100
-		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	local sg = Instance.new("ScreenGui")
+	sg.Name = randName()
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true
+	sg.DisplayOrder = 100
+	if HIDDEN then
+		pcall(function()
+			sg.Parent = HIDDEN
+		end)
 	end
 	drawGui = sg
 
@@ -1176,6 +1187,27 @@ end
 -- esp: chams + name / health tags
 ---------------------------------------------------------------------------
 local espEntries = {}
+local espRoot = nil
+
+-- One hidden folder holds every ESP Highlight/BillboardGui; Adornee drives
+-- placement so the target's character tree stays untouched.
+local function ensureEspRoot()
+	if espRoot and espRoot.Parent then
+		return espRoot
+	end
+	if not HIDDEN then
+		return nil
+	end
+	espRoot = Instance.new("Folder")
+	espRoot.Name = randName()
+	local ok = pcall(function()
+		espRoot.Parent = HIDDEN
+	end)
+	if not ok then
+		espRoot = nil
+	end
+	return espRoot
+end
 
 local function destroyEspEntry(e)
 	if e.hl then
@@ -1813,24 +1845,30 @@ local function displayNameFor(plr)
 	return plr.Name
 end
 local function makeEsp(plr, char, head)
+	local folder = ensureEspRoot()
+	if not folder then
+		return nil
+	end
+
 	local hl = Instance.new("Highlight")
-	hl.Name = "hsaim_cham"
+	hl.Name = randName()
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.FillColor = Color3.fromRGB(96, 208, 164)
 	hl.FillTransparency = 0.84
 	hl.OutlineColor = Color3.fromRGB(134, 226, 190)
 	hl.OutlineTransparency = 0.28
-	hl.Parent = char
+	hl.Adornee = char
+	hl.Parent = folder
 
 	-- name plate: its own billboard, centered above the head
 	local bb = Instance.new("BillboardGui")
-	bb.Name = "hsaim_tag"
+	bb.Name = randName()
 	bb.Size = UDim2.fromOffset(120, 18)
 	bb.StudsOffset = Vector3.new(0, 2.2, 0)
 	bb.AlwaysOnTop = true
 	bb.LightInfluence = 0
 	bb.Adornee = head
-	bb.Parent = head
+	bb.Parent = folder
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "name"
@@ -1850,12 +1888,12 @@ local function makeEsp(plr, char, head)
 	-- health widget: separate billboard pinned left of the body, spanning the
 	-- projected body height; world offset + pixel height are refreshed in updateEsp
 	local hpBb = Instance.new("BillboardGui")
-	hpBb.Name = "hsaim_hp"
+	hpBb.Name = randName()
 	hpBb.Size = UDim2.fromOffset(HP_W, HP_BAR_H + HP_LABEL_H + 2)
 	hpBb.AlwaysOnTop = true
 	hpBb.LightInfluence = 0
 	hpBb.Adornee = head
-	hpBb.Parent = head
+	hpBb.Parent = folder
 
 	local root = Instance.new("Frame")
 	root.Name = "root"
@@ -1939,36 +1977,41 @@ local function updateEsp()
 			if not e or e.char ~= char then
 				if e then
 					destroyEspEntry(e)
+					espEntries[plr] = nil
 				end
 				e = makeEsp(plr, char, head)
-				espEntries[plr] = e
+				if e then
+					espEntries[plr] = e
+				end
 			end
 
-			local hp = hum.Health
-			local max = math.max(hum.MaxHealth, 1)
-			local frac = math.clamp(hp / max, 0, 1)
-			local col = healthColor(frac)
+			if e then
+				local hp = hum.Health
+				local max = math.max(hum.MaxHealth, 1)
+				local frac = math.clamp(hp / max, 0, 1)
+				local col = healthColor(frac)
 
-			e.lbl.Text = displayNameFor(plr)
-			e.hpLbl.Text = tostring(math.ceil(hp))
-			e.barFill.Size = UDim2.fromScale(1, frac)
-			e.barFill.BackgroundColor3 = barColor(frac)
+				e.lbl.Text = displayNameFor(plr)
+				e.hpLbl.Text = tostring(math.ceil(hp))
+				e.barFill.Size = UDim2.fromScale(1, frac)
+				e.barFill.BackgroundColor3 = barColor(frac)
 
-			-- bounding box changes slowly; refresh at ESP rate, the per-frame
-			-- widget placement runs in updateHpWidget so it tracks smoothly
-			local rootPart = char:FindFirstChild("HumanoidRootPart") or head
-			e.rootPart = rootPart
-			e.worldH = 5.5
-			e.centerOffset = Vector3.new(0, 0, 0)
-			local okBox, bboxCF, bboxSize = pcall(function()
-				return char:GetBoundingBox()
-			end)
-			if okBox and bboxCF and bboxSize then
-				e.centerOffset = bboxCF.Position - rootPart.Position
-				e.worldH = bboxSize.Y
+				-- bounding box changes slowly; refresh at ESP rate, the per-frame
+				-- widget placement runs in updateHpWidget so it tracks smoothly
+				local rootPart = char:FindFirstChild("HumanoidRootPart") or head
+				e.rootPart = rootPart
+				e.worldH = 5.5
+				e.centerOffset = Vector3.new(0, 0, 0)
+				local okBox, bboxCF, bboxSize = pcall(function()
+					return char:GetBoundingBox()
+				end)
+				if okBox and bboxCF and bboxSize then
+					e.centerOffset = bboxCF.Position - rootPart.Position
+					e.worldH = bboxSize.Y
+				end
+				e.hl.FillColor = col
+				e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
 			end
-			e.hl.FillColor = col
-			e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
 		end
 	end
 
@@ -2038,415 +2081,6 @@ end
 ---------------------------------------------------------------------------
 -- render
 ---------------------------------------------------------------------------
----------------------------------------------------------------------------
--- item esp: world items / dropped goods / cars
----------------------------------------------------------------------------
-local ITEM_ESP_MAX = 80
-local ITEM_SCAN_INTERVAL = 1.0
-local ITEM_SCAN_NODES = 900
-local ITEM_CATALOG_FOLDERS = {
-	ToolModels = true,
-	WeaponModels = true,
-	MeleeModels = true,
-	GoodsModels = true,
-	FishModels = true,
-}
--- Cars live in their own catalog so Item ESP does not light up every parked car.
-local CAR_CATALOG_FOLDERS = {
-	CarBodies = true,
-}
-local ITEM_ATTR_NAMES = {
-	item = true,
-	itemid = true,
-	item_id = true,
-	itemkey = true,
-	item_key = true,
-	itemname = true,
-	item_name = true,
-	loot = true,
-	lootid = true,
-	loot_id = true,
-	drop = true,
-	dropid = true,
-	drop_id = true,
-	pickup = true,
-	pickupid = true,
-}
-local itemCatalogNames = {}
-local carCatalogNames = {}
-local itemCatalogBuilt = false
-local itemEspEntries = {}
-local itemEspClock = 0
-local lastItemScan = 0
-
-local function registerItemKey(key)
-	if key == nil then
-		return
-	end
-	local s = string.lower(tostring(key))
-	if s ~= "" then
-		itemCatalogNames[s] = true
-	end
-end
-
-local function readCatalogFolder(rs, folderName, into)
-	local folder = rs:FindFirstChild(folderName)
-	if not folder then
-		return
-	end
-	local kok, kids = pcall(function()
-		return folder:GetChildren()
-	end)
-	if kok and type(kids) == "table" then
-		for _, ch in ipairs(kids) do
-			local nm = string.lower(ch.Name)
-			if nm ~= "" then
-				into[nm] = true
-			end
-		end
-	end
-end
-
-local function ensureItemCatalog()
-	if itemCatalogBuilt then
-		return
-	end
-	itemCatalogBuilt = true
-	local ok, rs = pcall(function()
-		return game:GetService("ReplicatedStorage")
-	end)
-	if not ok or not rs then
-		return
-	end
-	for folderName in pairs(ITEM_CATALOG_FOLDERS) do
-		readCatalogFolder(rs, folderName, itemCatalogNames)
-	end
-	for folderName in pairs(CAR_CATALOG_FOLDERS) do
-		readCatalogFolder(rs, folderName, carCatalogNames)
-	end
-end
-
-local function itemInstanceName(inst)
-	local ok, attrs = pcall(function()
-		return inst:GetAttributes()
-	end)
-	if ok and type(attrs) == "table" then
-		for _, k in ipairs({ "key", "item", "itemKey", "itemId", "Key", "Item" }) do
-			local v = attrs[k]
-			if type(v) == "string" and v ~= "" then
-				return v, attrs
-			end
-		end
-		return nil, attrs
-	end
-	return nil, nil
-end
-
-local function hasPickupPrompt(inst)
-	local ok, found = pcall(function()
-		return inst:FindFirstChildWhichIsA("ProximityPrompt", true)
-			or inst:FindFirstChildWhichIsA("ClickDetector", true)
-	end)
-	return ok and found ~= nil
-end
-
--- returns the item key for a name: "item", "car" or nil
-local function catalogMatchName(nm)
-	if itemCatalogNames[nm] then
-		return "item"
-	end
-	if carCatalogNames[nm] then
-		return "car"
-	end
-	local base = nm:match("^(.-)_%d+$")
-	if base then
-		if itemCatalogNames[base] then
-			return "item"
-		end
-		if carCatalogNames[base] then
-			return "car"
-		end
-	end
-	return nil
-end
-
--- returns "car", "item" or nil. Cars are matched from their own catalog so
--- Car ESP and Item ESP stay separate.
-local function itemMatches(inst)
-	local cls = inst.ClassName
-	local nm = string.lower(inst.Name)
-	local byName = catalogMatchName(nm)
-	if byName == "car" then
-		return "car"
-	end
-	local okAttrs, attrs = pcall(function()
-		return inst:GetAttributes()
-	end)
-	if okAttrs and type(attrs) == "table" then
-		for k, v in pairs(attrs) do
-			local kl = string.lower(tostring(k))
-			if (kl == "key" or kl == "itemkey" or kl == "itemtype" or kl == "item") and type(v) == "string" then
-				local byVal = catalogMatchName(string.lower(v))
-				if byVal == "car" then
-					return "car"
-				end
-			end
-		end
-	end
-	if cls == "Tool" then
-		return "item"
-	end
-	if byName == "item" then
-		return "item"
-	end
-	if okAttrs and type(attrs) == "table" then
-		for k, v in pairs(attrs) do
-			local kl = string.lower(tostring(k))
-			if ITEM_ATTR_NAMES[kl] then
-				return "item"
-			end
-			if (kl == "key" or kl == "itemtype") and type(v) == "string" then
-				if catalogMatchName(string.lower(v)) == "item" then
-					return "item"
-				end
-			end
-		end
-	end
-	if hasPickupPrompt(inst) then
-		return "item"
-	end
-	return nil
-end
-
-local function destroyItemEspEntry(e)
-	if e.hl then
-		e.hl:Destroy()
-	end
-	if e.bb then
-		e.bb:Destroy()
-	end
-end
-
-local function clearItemEsp(kind)
-	for inst, e in pairs(itemEspEntries) do
-		if kind == nil or e.kind == kind then
-			destroyItemEspEntry(e)
-			itemEspEntries[inst] = nil
-		end
-	end
-end
-
-local function scanWorldItems()
-	ensureItemCatalog()
-	local found = {}
-	local queue = {}
-	local okKids, kids = pcall(function()
-		return workspace:GetChildren()
-	end)
-	if not okKids or type(kids) ~= "table" then
-		return found
-	end
-	for _, ch in ipairs(kids) do
-		if not ch:IsA("BasePart") then
-			queue[#queue + 1] = { inst = ch, depth = 0 }
-		end
-	end
-	local head = 1
-	local scanned = 0
-	while head <= #queue and scanned < ITEM_SCAN_NODES and #found < ITEM_ESP_MAX do
-		local node = queue[head]
-		head = head + 1
-		local inst = node.inst
-		if inst and inst.Parent then
-			local cls = inst.ClassName
-			if cls == "Model" or cls == "Tool" or cls == "Accessory" then
-				scanned = scanned + 1
-				local hasHumanoid = false
-				pcall(function()
-					hasHumanoid = inst:FindFirstChildOfClass("Humanoid") ~= nil
-				end)
-				if not hasHumanoid then
-					local kind = itemMatches(inst)
-					if kind then
-						if cls == "Tool" then
-							-- world drops sit in Workspace/folders; backpack tools live under a Player
-							local par = inst.Parent
-							if par and not par:IsA("Player") then
-								found[#found + 1] = { inst = inst, kind = kind }
-							end
-						else
-							found[#found + 1] = { inst = inst, kind = kind }
-						end
-					elseif node.depth < 3 then
-						local okc, ckids = pcall(function()
-							return inst:GetChildren()
-						end)
-						if okc and type(ckids) == "table" then
-							for _, c in ipairs(ckids) do
-								if not c:IsA("BasePart") then
-									queue[#queue + 1] = { inst = c, depth = node.depth + 1 }
-								end
-							end
-						end
-					end
-				end
-			elseif (cls == "Folder" or cls == "Configuration") and node.depth < 3 then
-				local okc, ckids = pcall(function()
-					return inst:GetChildren()
-				end)
-				if okc and type(ckids) == "table" then
-					for _, c in ipairs(ckids) do
-						if not c:IsA("BasePart") then
-							queue[#queue + 1] = { inst = c, depth = node.depth + 1 }
-						end
-					end
-				end
-			end
-		end
-	end
-	return found
-end
-
-local function itemTitle(inst)
-	local name, attrs = itemInstanceName(inst)
-	if name == nil then
-		name = inst.Name
-	end
-	local title = string.upper(tostring(name):gsub("_", " "))
-	if type(attrs) == "table" then
-		local qty = tonumber(attrs.qty or attrs.amount or attrs.count)
-		if qty and qty > 1 then
-			title = title .. " x" .. tostring(qty)
-		end
-		local kind = attrs.kind
-		if type(kind) == "string" and kind ~= "" then
-			title = title .. " [" .. string.lower(kind) .. "]"
-		end
-	end
-	return title
-end
-
-local function makeItemEsp(inst, kind)
-	if kind == nil then
-		kind = "item"
-	end
-	local part
-	local okPart, p = pcall(function()
-		return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
-	end)
-	if okPart then
-		part = p
-	end
-	if not part then
-		return nil
-	end
-
-	local fill, outline, text
-	if kind == "car" then
-		fill = Color3.fromRGB(110, 200, 255)
-		outline = Color3.fromRGB(170, 225, 255)
-		text = Color3.fromRGB(170, 225, 255)
-	else
-		fill = Color3.fromRGB(255, 205, 90)
-		outline = Color3.fromRGB(255, 222, 140)
-		text = Color3.fromRGB(255, 222, 140)
-	end
-
-	local hl = Instance.new("Highlight")
-	hl.Name = "hsaim_item_cham"
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.FillColor = fill
-	hl.FillTransparency = 0.82
-	hl.OutlineColor = outline
-	hl.OutlineTransparency = 0.35
-	hl.Adornee = inst
-	hl.Parent = inst
-
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "hsaim_item_tag"
-	bb.Size = UDim2.fromOffset(150, 18)
-	bb.StudsOffset = Vector3.new(0, 1.6, 0)
-	bb.AlwaysOnTop = true
-	bb.LightInfluence = 0
-	bb.Adornee = part
-	bb.Parent = part
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Name = "name"
-	lbl.Size = UDim2.fromScale(1, 1)
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Enum.Font.GothamMedium
-	lbl.TextSize = 12
-	lbl.TextColor3 = text
-	lbl.TextStrokeTransparency = 0.4
-	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.TextXAlignment = Enum.TextXAlignment.Center
-	lbl.TextTruncate = Enum.TextTruncate.AtEnd
-	lbl.Text = ""
-	lbl.Parent = bb
-
-	local title = itemTitle(inst)
-	if kind == "car" and not title:find("%[car%]") then
-		title = title .. " [car]"
-	end
-
-	return { inst = inst, part = part, hl = hl, bb = bb, lbl = lbl, title = title, kind = kind }
-end
-
-local function updateItemEsp()
-	if not CONFIG.ItemESP and not CONFIG.CarESP then
-		return
-	end
-	local cam = workspace.CurrentCamera
-	if not cam then
-		return
-	end
-	local now = os.clock()
-	if now - lastItemScan >= ITEM_SCAN_INTERVAL then
-		lastItemScan = now
-		local found = scanWorldItems()
-		local live = {}
-		for _, entry in ipairs(found) do
-			local inst = entry.inst
-			local allowed = (entry.kind == "car" and CONFIG.CarESP) or (entry.kind ~= "car" and CONFIG.ItemESP)
-			if allowed then
-				live[inst] = true
-				if not itemEspEntries[inst] then
-					local ok, e = pcall(makeItemEsp, inst, entry.kind)
-					if ok and e then
-						itemEspEntries[inst] = e
-					end
-				end
-			end
-		end
-		for inst, e in pairs(itemEspEntries) do
-			local allowed = (e.kind == "car" and CONFIG.CarESP) or (e.kind ~= "car" and CONFIG.ItemESP)
-			if not allowed or not live[inst] or not inst.Parent then
-				destroyItemEspEntry(e)
-				itemEspEntries[inst] = nil
-			end
-		end
-	end
-	local camPos = cam.CFrame.Position
-	for inst, e in pairs(itemEspEntries) do
-		if not inst.Parent or not e.part or not e.part.Parent then
-			destroyItemEspEntry(e)
-			itemEspEntries[inst] = nil
-		else
-			local okD, pp = pcall(function()
-				return e.part.Position
-			end)
-			if okD and pp then
-				local dist = math.floor((pp - camPos).Magnitude + 0.5)
-				e.lbl.Text = string.format("%s  %dm", e.title, dist)
-			end
-		end
-	end
-end
-
-local function clearAllItemEsp()
-	clearItemEsp()
-end
 
 local espClock = 0
 
@@ -2790,15 +2424,6 @@ local function render(dt)
 			pcall(updateHpWidget, e, cam)
 		end
 	end
-	if CONFIG.ItemESP or CONFIG.CarESP then
-		itemEspClock = itemEspClock + dt
-		if itemEspClock >= 0.25 then
-			itemEspClock = 0
-			pcall(updateItemEsp)
-		end
-	elseif next(itemEspEntries) then
-		clearItemEsp()
-	end
 	espClock = espClock + dt
 	if espClock >= 0.15 then
 		espClock = 0
@@ -2849,30 +2474,15 @@ local function prettyKey(b)
 end
 
 local function buildMenu()
-	local dest
-	local ok, hui = pcall(function()
-		return gethui()
-	end)
-	if ok and hui then
-		dest = hui
-	else
-		dest = game:GetService("CoreGui")
-	end
-
-	local sg
-	local ok2 = pcall(function()
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_menu"
-		sg.ResetOnSpawn = false
-		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-		sg.IgnoreGuiInset = false
-		sg.Parent = dest
-	end)
-	if not ok2 or not sg then
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_menu"
-		sg.ResetOnSpawn = false
-		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	local sg = Instance.new("ScreenGui")
+	sg.Name = randName()
+	sg.ResetOnSpawn = false
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.IgnoreGuiInset = false
+	if HIDDEN then
+		pcall(function()
+			sg.Parent = HIDDEN
+		end)
 	end
 	menuSG = sg
 	spoofMenuSG = sg
@@ -3428,16 +3038,6 @@ local function buildMenu()
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
-	addToggle("Item ESP (world items)", "ItemESP", function(on)
-		if not on then
-			clearItemEsp("item")
-		end
-	end)
-	addToggle("Car ESP (vehicle bodies)", "CarESP", function(on)
-		if not on then
-			clearItemEsp("car")
-		end
-	end)
 	addToggle("FOV Ring", "ShowFOV")
 	addToggle("HUD", "ShowHUD")
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
@@ -3827,18 +3427,10 @@ local function buildMenu()
 		if type(payload.backpack) == "table" then
 			for k, v in pairs(payload.backpack) do
 				if type(v) == "table" then
-					if v.key ~= nil then
-						registerItemKey(v.key)
-					end
 					fresh.backpack[k] = invCopyEntry(v)
 				elseif v ~= nil then
 					fresh.backpack[k] = v
 				end
-			end
-		end
-		for k, v in pairs(fresh) do
-			if k ~= "backpack" and type(v) == "table" and v.key ~= nil then
-				registerItemKey(v.key)
 			end
 		end
 		invCarried = fresh
@@ -4424,12 +4016,6 @@ local function buildMenu()
 		return true
 	end
 
-	task.spawn(function()
-		if not invCarried then
-			invSync()
-		end
-	end)
-
 	local function invCopy()
 		local txt = invLastText
 		if type(txt) ~= "string" or txt == "" then
@@ -4454,9 +4040,6 @@ local function buildMenu()
 	end
 
 	invRefreshBtn.MouseButton1Click:Connect(function()
-		if not invCarried then
-			pcall(invSync)
-		end
 		pcall(invRefresh)
 	end)
 	invCopyBtn.MouseButton1Click:Connect(function()
@@ -4469,9 +4052,6 @@ local function buildMenu()
 		end)
 	end)
 	invTabBtn.MouseButton1Click:Connect(function()
-		if not invCarried and not invSyncing then
-			pcall(invSync)
-		end
 		pcall(invRefresh)
 	end)
 
@@ -4505,9 +4085,6 @@ local function buildMenu()
 end
 
 local okMenu = pcall(buildMenu)
-if not okMenu then
-	warn("[hsaim] menu failed to build")
-end
 
 local function overMenu()
 	if not menuSG or not menuSG.Enabled or not menuMain then
@@ -4600,30 +4177,15 @@ local function copyText(txt)
 end
 
 local function buildDebug()
-	local dest
-	local ok, hui = pcall(function()
-		return gethui()
-	end)
-	if ok and hui then
-		dest = hui
-	else
-		dest = game:GetService("CoreGui")
-	end
-
-	local sg
-	local built = pcall(function()
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_debug"
-		sg.ResetOnSpawn = false
-		sg.DisplayOrder = 300
-		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-		sg.Parent = dest
-	end)
-	if not built or not sg then
-		sg = Instance.new("ScreenGui")
-		sg.Name = "hsaim_debug"
-		sg.ResetOnSpawn = false
-		sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	local sg = Instance.new("ScreenGui")
+	sg.Name = randName()
+	sg.ResetOnSpawn = false
+	sg.DisplayOrder = 300
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	if HIDDEN then
+		pcall(function()
+			sg.Parent = HIDDEN
+		end)
 	end
 	debugGui = sg
 
@@ -4737,7 +4299,6 @@ end
 
 local function dumpInfo()
 	local txt = collectDump()
-	print(txt)
 	local first = not debugGui
 	if first then
 		local ok = pcall(buildDebug)
@@ -4803,7 +4364,7 @@ do
 	local hasHook = type(hookmetamethod) == "function" or type(getrawmetatable) == "function"
 	hookState.couldHook = hasHook
 	if not hasHook then
-		warn("[hsaim] no metamethod hooking on this executor, silent aim unavailable")
+		hookState.couldHook = false
 	else
 		local function wrap(fn)
 			if type(newcclosure) == "function" then
@@ -5446,7 +5007,10 @@ unload = function()
 	menuConns = {}
 
 	clearEsp()
-	clearAllItemEsp()
+	if espRoot then
+		espRoot:Destroy()
+		espRoot = nil
+	end
 
 	if drawGui then
 		drawGui:Destroy()
@@ -5465,8 +5029,6 @@ unload = function()
 		debugGui = nil
 		debugLabel = nil
 	end
-
-	print("[hsaim] unloaded")
 end
 
 getgenv().hsaim_unload = unload
@@ -5538,7 +5100,6 @@ getgenv().hsaim_reload = function(url)
 	local finished = false
 	task.delay(9, function()
 		if not finished then
-			warn("[hsaim] reload: fetch is hanging, paste the loadstring manually. nothing was unloaded.")
 			stop()
 		end
 	end)
@@ -5546,14 +5107,12 @@ getgenv().hsaim_reload = function(url)
 	local src = fetchSource(fetchURL)
 	finished = true
 	if not src then
-		warn("[hsaim] reload failed: could not fetch " .. url)
 		stop()
 		return "fetch failed"
 	end
 
 	local fn, err = loadstring(src)
 	if not fn then
-		warn("[hsaim] reload failed: " .. tostring(err))
 		stop()
 		return "bad source"
 	end
@@ -5562,11 +5121,9 @@ getgenv().hsaim_reload = function(url)
 	task.wait(0.1)
 	local ran = pcall(fn)
 	if not ran then
-		warn("[hsaim] reload failed while running")
 		stop()
 		return "run failed"
 	end
-	print("[hsaim] reloaded from " .. url)
 	stop()
 	return "ok"
 end
@@ -5609,4 +5166,4 @@ pcall(function()
 	end)
 end)
 
-print(string.format("[hsaim] v73 loaded - aim, aim part with head chance, mouse aim, silent aim with visible-part car picks + optional layer-pierce pass-through, seated shooter own-car pierce budget + vehicle-box shot origin, debug shot ray+dmg overlay (kill freeze, exact WeaponRemotes.Fire origin/dir match + symmetric window fallback, match diagnostics), seated muzzle origins, quiet esp with per-frame square vertical side hp, hsname bridge for locally spoofed esp names, aim/names/inv tabs with local-only name spoofer and hoodside carried inventory viewer (Remotes.Data OnClientEvent + auto no-op sync) plus others' visible equipment, item esp (catalog names + item attributes + pickup prompts; cars split to Car ESP), RSHIFT menu, END unload (config %s)", (not fsOK) and "memory-only" or (configLoaded and "loaded" or "new")))
+print("[hsaim] v75 loaded")
