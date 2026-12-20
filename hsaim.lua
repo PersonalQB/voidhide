@@ -42,9 +42,16 @@ local CONFIG = {
 	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
 	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
 	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
-	SilentMaxAngle = 10, -- degrees: only redirect when the real aim is this close to the target (0 = off)
-	SilentAccuracy = 88, -- percent of shot-like rays that get redirected; the rest play out raw
-	SilentJitter = 0.22, -- studs: random offset around the target point so hits are not pixel-identical
+	SilentMaxAngle = 45, -- degrees: only redirect when the real aim is this close to the target (0 = off)
+	SilentAccuracy = 100, -- legacy skip-%: only used when Humanize is off
+	SilentJitter = 0.22, -- studs: floor random offset around the target point
+	SilentCone = 0.45, -- degrees: angular spread added to every redirected hit (matches real weapon spread)
+	Humanize = true, -- reaction delay + spread-cone misses + head-ratio control
+	ReactMs = 180, -- ms a freshly engaged target must exist before a redirect is allowed
+	HeadRatio = 55, -- rolling headshot share target for Aim Part = Random
+	AimStreamAlign = false, -- rewrite Aim/Track/AimSync to the target once proven direction-like
+	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
+	StealthV80 = false, -- migration marker, flipped on first v80 load
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	DebugShots = false, -- draw shot ray line + damage dealt on screen
 	VisualAim = true, -- move the real camera onto the target
@@ -99,9 +106,13 @@ local CONFIG_RANGES = {
 	HeadChance = { 0, 100 },
 	SilentPierceDepth = { 1, 6 },
 	SilentRayMaxOrigin = { 4, 40 },
-	SilentMaxAngle = { 0, 45 },
+	SilentMaxAngle = { 0, 180 },
 	SilentAccuracy = { 10, 100 },
 	SilentJitter = { 0, 1.5 },
+	SilentCone = { 0, 3 },
+	ReactMs = { 0, 400 },
+	HeadRatio = { 0, 100 },
+	StreamTurnRate = { 100, 2000 },
 }
 
 -- tostring() is the only reliable read here: v.EnumType.Name throws
@@ -315,6 +326,19 @@ end
 
 -- loadConfig exists in both branches: file+MEM with fs, MEM only without fs
 local configLoaded = loadConfig()
+
+-- One-time v80 migration: v77-era configs saved the conservative stealth
+-- values (10 deg gate, 88% accuracy skip, 0.22 jitter). Blatant mode wants the
+-- wide gate and cone-based misses, so lift those once; afterwards the sliders
+-- are the user's and this block never runs again.
+if CONFIG.StealthV80 ~= true then
+	CONFIG.StealthV80 = true
+	CONFIG.SilentMaxAngle = 45
+	CONFIG.SilentAccuracy = 100
+	CONFIG.Humanize = true
+	CONFIG.AimStreamAlign = false -- stays off until F8 proves the stream shape
+	scheduleSave()
+end
 
 ---------------------------------------------------------------------------
 -- draw layer: gui only, works without the Drawing library
@@ -745,6 +769,8 @@ end
 -- held for the whole engagement so the reticle does not jump between the two.
 local randomPart = setmetatable({}, { __mode = "k" })
 local headStreak = 0 -- consecutive head picks, so the random mode cannot train heads
+local headShots = 0 -- heads picked over the session, for the rolling ratio
+local bodyShots = 0 -- bodies picked over the session
 
 local function bodyPart(char)
 	local p = char:FindFirstChild("UpperTorso")
@@ -775,17 +801,32 @@ local function rollPart(char, plr, mode)
 	local choice = randomPart[plr]
 	if not choice then
 		local pct = math.clamp(CONFIG.HeadChance or 50, 0, 100)
+		if CONFIG.Humanize then
+			-- A 100% head rate is the single strongest statistical tell. Pull the
+			-- roll toward a rolling target share: above the target we bias down,
+			-- below it we bias up, so a lucky or unlucky run self-corrects instead
+			-- of locking into a fixed cycle the way a hard streak cap does.
+			local target = math.clamp(CONFIG.HeadRatio or 55, 0, 100)
+			local seen = headShots + bodyShots
+			local cur = seen > 0 and (headShots / seen * 100) or target
+			pct = math.clamp(pct + (target - cur), 0, 100)
+			if headStreak >= 3 then
+				pct = 0 -- hard backstop, but 3 not 2 so the cycle is not a metronome
+			end
+		end
 		local roll = math.random() * 100
 		choice = roll < pct and "Head" or "Body"
 		-- no headshot trains: a run of heads is the exact pattern that gets
 		-- flagged, so cap the streak even when the percentage says otherwise
-		if choice == "Head" and headStreak >= 2 then
+		if choice == "Head" and headStreak >= 2 and not CONFIG.Humanize then
 			choice = "Body"
 		end
 		if choice == "Head" then
 			headStreak = headStreak + 1
+			headShots = headShots + 1
 		else
 			headStreak = 0
+			bodyShots = bodyShots + 1
 		end
 		randomPart[plr] = choice
 	end
@@ -1060,8 +1101,22 @@ local silentHits = 0
 local silentPierced = 0
 local silentSkipped = 0
 local silentGated = 0 -- shot-like rays left raw by the stealth gates (range/angle/accuracy)
+local silentReact = 0 -- redirects held back only by the human reaction delay
 local silentFireRewrites = 0 -- Fire remotes whose direction was aligned to the redirected hit
 local lastSilentShot = nil -- { origin, hit, at } of the last redirected Raycast that hit the target
+local silentAcquireAt = -1e9 -- os.clock() when the current silent target was first engaged
+-- Aim-stream alignment: the vector Aim/Track/AimSync send is unmeasured. These
+-- counters prove at runtime whether it behaves like a camera direction before a
+-- single byte is rewritten; the hook reads them directly. One table to keep the
+-- top-level local budget under Lua's 200 limit.
+local streamState = {
+	samples = 0,
+	dirHits = 0,
+	rewrites = 0, -- Aim/Track/AimSync samples rewritten to the target dir
+	aim = nil, -- last aligned unit direction we told the server
+	aimAt = 0,
+	acquireChar = nil, -- what silentChar was last frame, to detect a new engagement
+}
 local silentCarSkip = false
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
 local refreshHookVehicle = function() end
@@ -2530,6 +2585,11 @@ local function render(dt)
 			silentScreen = Vector2.new(sp.X, sp.Y)
 		end
 	end
+	-- a new engagement restarts the reaction clock; the same target does not
+	if silentChar ~= streamState.acquireChar then
+		streamState.acquireChar = silentChar
+		silentAcquireAt = os.clock()
+	end
 	setMouseHook(CONFIG.SilentAim)
 
 	-- One circle, positioned exactly like the old FOV ring (same FOVMode point:
@@ -3221,6 +3281,8 @@ local function buildMenu()
 	addToggle("Silent Aim", "SilentAim")
 	addToggle("Car Wallbang", "CarWallbang")
 	addToggle("Range Clamp (stealth)", "SilentRangeClamp")
+	addToggle("Humanize (reaction+spread)", "Humanize")
+	addToggle("Aim Stream Align", "AimStreamAlign")
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
@@ -3252,7 +3314,10 @@ local function buildMenu()
 		headStreak = 0
 		return string.format("%d%%", v)
 	end)
-	addSlider("Aim Gate (deg)", 0, 45, 1, "SilentMaxAngle", function(v)
+	addSlider("Head Ratio (humanize)", 0, 100, 5, "HeadRatio", function(v)
+		return string.format("%d%%", v)
+	end)
+	addSlider("Aim Gate (deg)", 0, 180, 5, "SilentMaxAngle", function(v)
 		return string.format("%d deg", v)
 	end)
 	addSlider("Silent Accuracy", 10, 100, 5, "SilentAccuracy", function(v)
@@ -3260,6 +3325,12 @@ local function buildMenu()
 	end)
 	addSlider("Silent Jitter", 0, 1.5, 0.05, "SilentJitter", function(v)
 		return string.format("%.2f st", v)
+	end)
+	addSlider("Spread Cone (deg)", 0, 3, 0.05, "SilentCone", function(v)
+		return string.format("%.2f deg", v)
+	end)
+	addSlider("Reaction (ms)", 0, 400, 10, "ReactMs", function(v)
+		return string.format("%d ms", v)
 	end)
 
 	-- mobile keyboards have no END key and no console, so the two lifecycle
@@ -4357,7 +4428,8 @@ local function collectDump()
 	add("aimstream: remote=", tostring(shotTelemetry.aimRemote), " ago=", string.format("%.2f", os.clock() - shotTelemetry.aimAt), " argc=", tostring(shotTelemetry.aimArgc), " vec=", tostring(shotTelemetry.aimVec), " vec.AimCam=", tostring(shotTelemetry.aimVecDotCam), " args=", tostring(shotTelemetry.aimSample))
 	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
-	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter))
+	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact))
+	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -4710,14 +4782,33 @@ do
 				end
 			end
 			local acc = CONFIG.SilentAccuracy
-			if acc and acc < 100 then
+			if not CONFIG.Humanize and acc and acc < 100 then
 				if math.random() * 100 >= acc then
 					-- let the game's own shot play out raw: real misses in the telemetry
 					silentGated = silentGated + 1
 					return nil
 				end
 			end
+			if CONFIG.Humanize then
+				-- A human needs a beat to acquire a target. Zero-reaction snaps are
+				-- the most reliably detected aim statistic there is, so a target
+				-- that just entered the ring cannot be redirected until ReactMs.
+				local react = (CONFIG.ReactMs or 0) / 1000
+				if react > 0 and (os.clock() - silentAcquireAt) < react then
+					silentReact = silentReact + 1
+					return nil
+				end
+			end
 			local jit = CONFIG.SilentJitter or 0
+			if CONFIG.Humanize then
+				-- Always redirect, never skip: a perfect shot followed by a wild
+				-- miss is not a human pattern. Real spread is angular, so sample an
+				-- offset inside the cone and convert it to studs at this distance.
+				local cone = CONFIG.SilentCone or 0
+				if cone > 0 then
+					jit = jit + math.tan(math.rad(cone * math.sqrt(math.random()))) * dist
+				end
+			end
 			if jit > 0 then
 				target = jitterTarget(origin, target, jit)
 			end
@@ -5010,6 +5101,72 @@ do
 			return ok and yes
 		end
 
+		-- Aim-stream alignment. Aim/Track/AimSync stream the camera aim at 30-60 Hz;
+		-- v77 already rewrote Fire to the redirected hit dir, but an unaligned
+		-- stream still disagrees with Fire by the whole aim gate - that mismatch
+		-- is exactly what the gate exists to hide. We only rewrite once the
+		-- stream is PROVEN to carry a direction (dot with Camera.LookVector >= 0.9
+		-- on 80% of 15+ samples). Rewriting a position vector would corrupt a
+		-- remote whose shape we have not measured.
+		local function streamIsDirection()
+			return streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8
+		end
+
+		-- Follow the silent target at a capped angular rate so the streamed aim
+		-- turns like a hand on a stick, not a 180 deg pop in one 16 ms sample.
+		local function alignAimStream(v)
+			local cam = Workspace.CurrentCamera
+			if not cam or silentPos == nil then
+				return nil
+			end
+			local mag = v.Magnitude
+			if mag < 0.0001 then
+				return nil
+			end
+			local o = cam.CFrame.Position
+			local dx, dy, dz = silentPos.X - o.X, silentPos.Y - o.Y, silentPos.Z - o.Z
+			local dl = math.sqrt(dx * dx + dy * dy + dz * dz)
+			if dl < 0.01 then
+				return nil
+			end
+			local ux, uy, uz = dx / dl, dy / dl, dz / dl
+			local now = os.clock()
+			local cur = streamState.aim
+			local dt = 0.016
+			if cur then
+				dt = math.clamp(now - streamState.aimAt, 0.001, 0.1)
+			else
+				cur = Vector3.new(v.X / mag, v.Y / mag, v.Z / mag)
+			end
+			streamState.aimAt = now
+			local dot = cur.X * ux + cur.Y * uy + cur.Z * uz
+			if dot > 1 then
+				dot = 1
+			elseif dot < -1 then
+				dot = -1
+			end
+			local ang = math.acos(dot)
+			local maxStep = math.rad(CONFIG.StreamTurnRate or 900) * dt
+			local ax, ay, az
+			if ang <= maxStep or ang < 0.0001 then
+				ax, ay, az = ux, uy, uz
+			else
+				local t = maxStep / ang
+				ax = cur.X + (ux - cur.X) * t
+				ay = cur.Y + (uy - cur.Y) * t
+				az = cur.Z + (uz - cur.Z) * t
+				local al = math.sqrt(ax * ax + ay * ay + az * az)
+				if al < 0.01 then
+					-- antipodal: trimmed lerp collapses, take the target directly
+					ax, ay, az = ux, uy, uz
+				else
+					ax, ay, az = ax / al, ay / al, az / al
+				end
+			end
+			streamState.aim = Vector3.new(ax, ay, az)
+			return Vector3.new(ax * mag, ay * mag, az * mag)
+		end
+
 		local namecallHook = function(self, ...)
 			if type(getnamecallmethod) ~= "function" then
 				return oldNamecall(self, ...)
@@ -5024,6 +5181,7 @@ do
 				local a1, a2, a3, a4 = ...
 				lastFireRemoteName = remoteLabel(self)
 				local rewriteDir = nil
+				local rewriteArg, rewriteVal = nil, nil
 				-- measured Hoodside remotes: Fire(origin, dir, ts, {...}) is the shot;
 				-- Aim / Track / AimSync stream aim at 30-60 Hz and are sampled for F8
 				local okLeaf, leaf = pcall(function()
@@ -5085,6 +5243,30 @@ do
 					local dCam = (v and camNow) and dotUnit(v, camNow.CFrame.LookVector) or nil
 					shotTelemetry.aimVecDotCam = dCam and string.format("%.3f", dCam) or "n/a"
 					shotTelemetry.aimSample = fmtShort(a1, 0) .. " | " .. fmtShort(a2, 0) .. " | " .. fmtShort(a3, 0)
+					if v and camNow then
+						-- prove the shape before trusting it: a camera-direction
+						-- stream tracks Camera.LookVector every sample
+						local dv = dotUnit(v, camNow.CFrame.LookVector)
+						streamState.samples = streamState.samples + 1
+						if dv and dv >= 0.9 then
+							streamState.dirHits = streamState.dirHits + 1
+						end
+						if CONFIG.AimStreamAlign and streamIsDirection() then
+							local aligned = alignAimStream(v)
+							if aligned then
+								if a1 == v then
+									rewriteArg, rewriteVal = 1, aligned
+								elseif a2 == v then
+									rewriteArg, rewriteVal = 2, aligned
+								elseif a3 == v then
+									rewriteArg, rewriteVal = 3, aligned
+								end
+								if rewriteArg then
+									streamState.rewrites = streamState.rewrites + 1
+								end
+							end
+						end
+					end
 				end
 				if isShotRemote(self, argc, a1, a2) then
 					lastShotRemoteName = lastFireRemoteName
@@ -5101,9 +5283,14 @@ do
 						lastFireConsumed = commitShotIfFresh()
 					end
 				end
-				if rewriteDir then
+				if rewriteDir or rewriteArg then
 					local packed = table.pack(...)
-					packed[2] = rewriteDir
+					if rewriteDir then
+						packed[2] = rewriteDir
+					end
+					if rewriteArg and rewriteVal then
+						packed[rewriteArg] = rewriteVal
+					end
 					return oldNamecall(self, table.unpack(packed, 1, packed.n))
 				end
 			end
@@ -5516,4 +5703,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v79 loaded")
+print("[hsaim] v80 loaded")
