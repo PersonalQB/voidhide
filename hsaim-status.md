@@ -2,17 +2,17 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-20 (`v85`: seated diagnostics + seated camera-aim gate; local, NOT pushed)
+Last reviewed: 2026-12-20 (`v85`: seated diagnostics + seated camera-aim gate; pushed, raw verified)
   
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v85`** (print `[hsaim] v85 loaded` only).
-- **GitHub `main` raw serves: `v84`** (split parts on remote are v84). Local v85 is NOT pushed.
-- **Loadstring IS up to date with local code: NO** (loadstring serves v84 until user says push).
+- **GitHub `main` raw serves: `v85`** (split parts regenerated on push); local and remote match).
+- **Loadstring IS up to date with local code: YES**.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=84"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=85"))()`
 - Split fallback (two ~91KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=84") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=84"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=85") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=85"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
 > **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
@@ -434,7 +434,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-20** - v85 (LOCAL only, NOT pushed): seated silent-aim diagnostics + seated camera gate. `silentAimPoint` now allows a seated redirect the game-dir angle gate rejected when the visible camera is on the target within the same `maxA` (`seatedDiag.camGate`); `nearShotOrigin` doubles camera/root tolerance while seated and `looksLikeShot` accepts near-vertical seated shots when camera look points at `silentPos`; `seatedDiag` now wired (`rays/shots/redirects/hits/fires/rewrites/camGate/reason/detail/ray`) and printed as F8 `seatdiag:`; print `[hsaim] v85 loaded`; luau-compile O0/O1/O2 exit 0; parts p1=93245 p2=93237 total=186482 byte-identical.
+- **2026-12-20** - v85 pushed to `main` (`e63384a`, raw verified serving v85, sha256 matches local, split concat byte-identical): seated silent-aim diagnostics + seated camera gate. `silentAimPoint` now allows a seated redirect the game-dir angle gate rejected when the visible camera is on the target within the same `maxA` (`seatedDiag.camGate`); `nearShotOrigin` doubles camera/root tolerance while seated and `looksLikeShot` accepts near-vertical seated shots when camera look points at `silentPos`; `seatedDiag` now wired (`rays/shots/redirects/hits/fires/rewrites/camGate/reason/detail/ray`) and printed as F8 `seatdiag:`; print `[hsaim] v85 loaded`; luau-compile O0/O1/O2 exit 0; parts p1=93245 p2=93237 total=186482 byte-identical.
 - **2026-12-20** - v84 pushed to `main` (`2aaea6b`, raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0, split concat byte-identical): fixed v83 syntax break. Added the missing `end` closing `installHooks` before its call, so the 200-local wrapper actually compiles. Recorded the recurring loadstring/limit failure history and verification rules in "Proven fixes that worked before".
 - **2026-12-20** - v83 pushed to `main` (`f599933`, later found broken): wrapped hook `else` body in `installHooks` to fix the 200-local compile limit, but omitted the function's closing `end`; loadstring returned nil (`attempt to call a nil value`). Superseded by v84.
 - **2026-12-20** - v82 (LOCAL only, NOT pushed): seated / in-vehicle silent-aim fix. `paramsWith` now clones `RaycastParams` with dot-call `params.Clone(params)` (the old `safeCall(params,"Clone")` returned nil for non-Instances, so `pierce` stopped on the first own-car blocker); `ownVehicle` invalidates on char/parent/seat change and caches bounding sphere `hookState.vehBox` from `GetBoundingBox` (descendant BasePart AABB fallback); `vehicleOf` gains `Humanoid.Sit` + parent-Model fallback; `hookSeated = seat or ownVehicleCache`; `nearShotOrigin` accepts origins inside `vehBox` + tol without `SeatPart`; `pierce` own-car fallback from parent model; `resolve` wall-check excludes `hookOwnVehicle`; `render` refreshes hook vehicle before `getTarget`; `isCharacterAirborne` returns false for `Sit`/`SeatPart` (seated no longer trips AirGate 12); F8 `seat:` line added; print `[hsaim] v82 loaded`; luaparser syntax ok. Loadstring still serves v81 until user says push.
