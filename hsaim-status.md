@@ -24,7 +24,7 @@ Last reviewed: 2026-12-20 (`v83`: hook block wrapped in `installHooks()` so the 
 
 ## Current task (open)
 
-**v83 (pushed, raw verified) — compile-time 200-local limit fixed.**
+**v83 (pushed `f599933`; raw verified serving v83, Lua 5.1/LuaJIT compile ok) — compile-time 200-local limit fixed.**
 
 Executor compile error on v82: `out of local registers when trying to allocate indexWrapped: exceeded limit 200` (at the hook block, `local indexWrapped = wrap(indexHook)`). Cause: the main chunk already had ~181 top-level locals and the hook do-block's `else` body added ~30 more in the same function. Fix: wrapped that body in `local function installHooks() ... end` and call `installHooks()` at its end (lines ~4770, ~5787); no behavior change. Verified compile with Lua 5.1/LuaJIT (same 200-local limit) and luaparser. v82 seated/vehicle work unchanged below.
 
