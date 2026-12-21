@@ -2,12 +2,12 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-20 (`v86` LOCAL: config tab with copy; raw still `v85`)
+Last reviewed: 2026-12-20 (`v86`: config tab with copy; pushed, raw verified)
   
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v86`** (print `[hsaim] v86 loaded` only).
-- **GitHub `main` raw serves: `v85`** (local v86 not pushed yet; split parts still match v85 until push).
+- **GitHub `main` raw serves: `v86`** (split parts regenerated on push); local and remote match).
 - **Loadstring IS up to date with local code: YES**.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=85"))()`
@@ -65,11 +65,11 @@ print(f, err)
 
 ## Current task (open)
 
-**v86 (LOCAL only, NOT pushed) — config tab with copy.**
+**v86 (pushed `02e8a95`; raw verified serving v86, sha256 matches local) — config tab with copy.**
 - New `config` tab in the menu strip (4th tab; tab buttons narrowed 58->54 px so all four fit the 244 px strip).
 - Shows the live `CONFIG` table as `hsaim_config v2` lines (keys sorted, values encoded with the same `encodeValue` the saver uses) in a wrapped preview label, plus a `copy config` button (tries `setclipboard`, `toclipboard`, `writeclipboard`). The tab refreshes its preview whenever it is selected; copy builds fresh text at click time.
 - Anticheat impact: none — purely local menu UI, no new hooks, remotes, workspace instances, or behavior changes; only reads the existing `CONFIG` table and writes the user's clipboard on tap.
-- `print("[hsaim] v86 loaded")`; `luau-compile` O0/O1/O2 exit 0; local only — loadstring still serves v85 until the user says push.
+- `print("[hsaim] v86 loaded")`; `luau-compile` O0/O1/O2 exit 0; pushed to `main` (`02e8a95`), raw verified serving v86, sha256 `5c3487f8a84efb634ca73489cd0423598c7c8d0a158914ac51f5f37645689cff`, parts p1=94725 p2=94695 total=189420 concat match.
 - Live verify: open RSHIFT, tap `config`, confirm the preview matches current settings; change a setting, reopen `config`, confirm preview follows; tap `copy config` -> `copied`, paste elsewhere and confirm the `hsaim_config v2` text is complete.
 
 **v85 (pushed, raw verified) — seated/in-vehicle silent aim still dead + seated camera sits up/behind (user report after v84).**
@@ -443,7 +443,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-20** - v86 (LOCAL only, NOT pushed): config tab with copy. Added fourth menu tab `config`; tab buttons narrowed 58->54 px to fit. `addConfigTab` renders sorted `hsaim_config v2` lines using `encodeValue` (same format as `hsaim_config.txt`) in a wrapped preview and adds `copy config` (setclipboard/toclipboard/writeclipboard). Refreshes preview on tab click; copy builds fresh CONFIG text. Print `[hsaim] v86 loaded`; `luau-compile` O0/O1/O2 exit 0. Anticheat impact: none - local menu UI only, no new hooks/remotes/workspace instances or gameplay behavior. Raw `main` still serves v85 until pushed.
+- **2026-12-20** - v86 pushed to `main` (`02e8a95`, raw verified serving v86, sha256 matches local, split concat byte-identical): config tab with copy. Added fourth menu tab `config`; tab buttons narrowed 58->54 px to fit. `addConfigTab` renders sorted `hsaim_config v2` lines using `encodeValue` (same format as `hsaim_config.txt`) in a wrapped preview and adds `copy config` (setclipboard/toclipboard/writeclipboard). Refreshes preview on tab click; copy builds fresh CONFIG text. Print `[hsaim] v86 loaded`; `luau-compile` O0/O1/O2 exit 0. Anticheat impact: none - local menu UI only, no new hooks/remotes/workspace instances or gameplay behavior.
 - **2026-12-20** - v85 pushed to `main` (`e63384a`, raw verified serving v85, sha256 matches local, split concat byte-identical): seated silent-aim diagnostics + seated camera gate. `silentAimPoint` now allows a seated redirect the game-dir angle gate rejected when the visible camera is on the target within the same `maxA` (`seatedDiag.camGate`); `nearShotOrigin` doubles camera/root tolerance while seated and `looksLikeShot` accepts near-vertical seated shots when camera look points at `silentPos`; `seatedDiag` now wired (`rays/shots/redirects/hits/fires/rewrites/camGate/reason/detail/ray`) and printed as F8 `seatdiag:`; print `[hsaim] v85 loaded`; luau-compile O0/O1/O2 exit 0; parts p1=93245 p2=93237 total=186482 byte-identical. Anticheat impact: the seated camera gate only accepts when the visible camera is already within the normal `SilentMaxAngle` (45 deg humanize default) of the target, so it does not widen the redirect bend beyond the configured gate; no new instances, hooks, or network args; `seatdiag` is F8-only local counters.
 - **2026-12-20** - v84 pushed to `main` (`2aaea6b`, raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0, split concat byte-identical): fixed v83 syntax break. Added the missing `end` closing `installHooks` before its call, so the 200-local wrapper actually compiles. Recorded the recurring loadstring/limit failure history and verification rules in "Proven fixes that worked before".
 - **2026-12-20** - v83 pushed to `main` (`f599933`, later found broken): wrapped hook `else` body in `installHooks` to fix the 200-local compile limit, but omitted the function's closing `end`; loadstring returned nil (`attempt to call a nil value`). Superseded by v84.
