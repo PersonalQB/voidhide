@@ -1213,8 +1213,10 @@ local seatedDiag = {
 	hits = 0,
 	fires = 0,
 	rewrites = 0,
+	camGate = 0, -- seated shots the game dir gated but the camera was on target
 	reason = "none",
 	detail = "none",
+	ray = "none", -- last seated ray: origin and length
 }
 local refreshHookVehicle = function() end
 local setMouseHook = function() end -- installed later, no-op until then
@@ -3008,3 +3010,70 @@ local function buildMenu()
 				return
 			end
 			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+				return
+			end
+			local delta = realMouseLocation() - start
+			local vp = Workspace.CurrentCamera.ViewportSize
+			local x = math.clamp(startPos.X.Offset + delta.X, -main.AbsoluteSize.X + 60, vp.X - 60)
+			local y = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 30)
+			main.Position = UDim2.new(0, x, 0, y)
+		end)
+		stop = UserInputService.InputEnded:Connect(function(changed)
+			if changed.UserInputType == Enum.UserInputType.MouseButton1 then
+				conn:Disconnect()
+				stop:Disconnect()
+			end
+		end)
+	end
+
+	title.InputBegan:Connect(beginDrag)
+	titleLabel.InputBegan:Connect(beginDrag)
+
+	-- rows
+	local function addAimMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Aim Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.AimMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
+			btn.Text = CONFIG.AimMode
+			if CONFIG.AimMode == "Hold" then
+				toggled = false
+				aiming = false
+			end
+			scheduleSave()
+		end)
+	end
+
+	local function addFovMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "FOV Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)

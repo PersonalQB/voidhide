@@ -1213,8 +1213,10 @@ local seatedDiag = {
 	hits = 0,
 	fires = 0,
 	rewrites = 0,
+	camGate = 0, -- seated shots the game dir gated but the camera was on target
 	reason = "none",
 	detail = "none",
+	ray = "none", -- last seated ray: origin and length
 }
 local refreshHookVehicle = function() end
 local setMouseHook = function() end -- installed later, no-op until then
@@ -4559,6 +4561,7 @@ local function collectDump()
 	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact), " airGate=", tostring(CONFIG.AirGate))
 	add("jump: air=", tostring(streamState.air), " myAir=", tostring(streamState.myAir), " targetAir=", tostring(streamState.targetAir), " airGate=", tostring(CONFIG.AirGate), " airLeadClamp=", tostring(CONFIG.AirLeadClamp), " curveDeg=", string.format("%.1f", streamState.curveDeg or 0))
 	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
+	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -4904,6 +4907,10 @@ do
 			if CONFIG.SilentRangeClamp and origLen >= 5 and dist > origLen + 0.01 then
 				-- 5+ means the game passed a real range vector; unit vectors are left alone
 				silentGated = silentGated + 1
+				if hookSeated then
+					seatedDiag.reason = "range"
+					seatedDiag.detail = string.format("%.1f>%.1f", dist, origLen)
+				end
 				return nil
 			end
 			local maxA = CONFIG.SilentMaxAngle or 0
@@ -4923,8 +4930,37 @@ do
 				end
 				streamState.curveDeg = math.deg(math.acos(dot))
 				if maxA > 0 and dot < math.cos(math.rad(maxA)) then
-					silentGated = silentGated + 1
-					return nil
+					-- Seated: the game's shot dir can come from the vehicle/its
+					-- high-behind camera rig rather than the shoulder view the
+					-- player sees, so a shot the crosshair is clearly on can be
+					-- rejected on the game dir alone. If the visible camera is
+					-- on the target within the same gate, redirect anyway.
+					local camOk = false
+					if hookSeated then
+						local cam = Workspace.CurrentCamera
+						if cam then
+							local co = cam.CFrame.Position
+							local cx, cy, cz = target.X - co.X, target.Y - co.Y, target.Z - co.Z
+							local cl = math.sqrt(cx * cx + cy * cy + cz * cz)
+							local look = cam.CFrame.LookVector
+							if cl > 0.01 then
+								local cd = (look.X * cx + look.Y * cy + look.Z * cz) / cl
+								if cd >= math.cos(math.rad(maxA)) then
+									camOk = true
+								end
+							end
+						end
+					end
+					if camOk then
+						seatedDiag.camGate = seatedDiag.camGate + 1
+					else
+						silentGated = silentGated + 1
+						if hookSeated then
+							seatedDiag.reason = "angle"
+							seatedDiag.detail = string.format("%.1f>%.0f", streamState.curveDeg, maxA)
+						end
+						return nil
+					end
 				end
 			end
 			local acc = CONFIG.SilentAccuracy
@@ -4942,6 +4978,9 @@ do
 				local react = (CONFIG.ReactMs or 0) / 1000
 				if react > 0 and (os.clock() - silentAcquireAt) < react then
 					silentReact = silentReact + 1
+					if hookSeated then
+						seatedDiag.reason = "react"
+					end
 					return nil
 				end
 			end
@@ -4969,7 +5008,12 @@ do
 				return true
 			end
 			local tol = CONFIG.SilentRayMaxOrigin
-			if (origin - cam.CFrame.Position).Magnitude <= tol then
+			-- seated the camera floats above/behind the car, so the game can cast
+			-- the shot from a muzzle/seat that is farther from the camera than the
+			-- on-foot tolerance; double it while seated (the car box below is the
+			-- tighter check when the vehicle is known)
+			local rtol = hookSeated and (tol * 2) or tol
+			if (origin - cam.CFrame.Position).Magnitude <= rtol then
 				return true
 			end
 			-- seated shots are cast from the seat or a muzzle part on the car,
@@ -4979,7 +5023,7 @@ do
 				return false
 			end
 			local root = safeCall(ch, "FindFirstChild", "HumanoidRootPart") or ch.PrimaryPart
-			if root and (origin - root.Position).Magnitude <= tol then
+			if root and (origin - root.Position).Magnitude <= rtol then
 				return true
 			end
 			local hum = safeCall(ch, "FindFirstChildOfClass", "Humanoid")
@@ -5023,6 +5067,10 @@ do
 				return true
 			end
 			if dir.Magnitude < 1 then
+				if hookSeated then
+					seatedDiag.reason = "shortdir"
+					seatedDiag.detail = string.format("%.2f", dir.Magnitude)
+				end
 				return false
 			end
 			local u = dir.Unit
@@ -5036,12 +5084,36 @@ do
 					if tl > 0.01 then
 						ok = (u.X * tx + u.Y * ty + u.Z * tz) / tl >= 0.9
 					end
+					if not ok then
+						-- the game's shot dir in a car can come from the vehicle, not
+						-- the camera; accept when the visible camera aims down at the
+						-- target (crosshair on target)
+						local cam = Workspace.CurrentCamera
+						if cam then
+							local co = cam.CFrame.Position
+							local cx, cy, cz = silentPos.X - co.X, silentPos.Y - co.Y, silentPos.Z - co.Z
+							local cl = math.sqrt(cx * cx + cy * cy + cz * cz)
+							local lk = cam.CFrame.LookVector
+							if cl > 0.01 then
+								ok = (lk.X * cx + lk.Y * cy + lk.Z * cz) / cl >= 0.9
+							end
+						end
+					end
 				end
 				if not ok then
+					if hookSeated then
+						seatedDiag.reason = "vert"
+						seatedDiag.detail = string.format("%.2f", u.Y)
+					end
 					return false
 				end
 			end
-			return nearShotOrigin(origin, Workspace.CurrentCamera)
+			local okO = nearShotOrigin(origin, Workspace.CurrentCamera)
+			if not okO and hookSeated then
+				seatedDiag.reason = "origin"
+				seatedDiag.ray = string.format("%.1f,%.1f,%.1f", origin.X, origin.Y, origin.Z)
+			end
+			return okO
 		end
 
 		-- The game's camera collision module (PlayerModule.CameraModule /
@@ -5594,6 +5666,16 @@ do
 				end
 			end
 			if silentPos == nil then
+				if hookSeated and method == "Raycast" and self == Workspace and not internalRay and not cameraCall then
+					local o0, d0 = ...
+					if typeof(o0) == "Vector3" and typeof(d0) == "Vector3" then
+						seatedDiag.rays = seatedDiag.rays + 1
+						seatedDiag.ray = string.format("%.1f,%.1f,%.1f L%.0f", o0.X, o0.Y, o0.Z, d0.Magnitude)
+						if looksLikeShot(o0, d0) then
+							seatedDiag.reason = "no-target"
+						end
+					end
+				end
 				-- no silent target (or fully enclosed car): still trace real shots when debugging
 				if CONFIG.DebugShots and not cameraCall and method == "Raycast" and self == Workspace and not internalRay then
 					local origin, dir = ...
@@ -5631,10 +5713,20 @@ do
 			elseif method == "Raycast" then
 				if self == Workspace and not internalRay and not cameraCall then
 					local origin, dir, params = ...
+					if hookSeated and typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
+						seatedDiag.rays = seatedDiag.rays + 1
+						seatedDiag.ray = string.format("%.1f,%.1f,%.1f L%.0f", origin.X, origin.Y, origin.Z, dir.Magnitude)
+					end
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
+						if hookSeated then
+							seatedDiag.shots = seatedDiag.shots + 1
+						end
 						local aim = silentAimPoint(origin, dir)
 						local nd = aim and (aim - origin) or nil
 						if nd and nd.Magnitude > 0.01 then
+							if hookSeated then
+								seatedDiag.redirects = seatedDiag.redirects + 1
+							end
 							silentShots = silentShots + 1
 							local vehicle = silentVehicle or (silentChar and learnedVehicle[silentChar]) or nil
 							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, hookOwnVehicle)
@@ -5647,12 +5739,23 @@ do
 									bufferShot(origin, dir, own.Position, own.Instance)
 									commitRayIfPendingFire()
 								end
+								if hookSeated then
+									seatedDiag.reason = "pierce-nil"
+								end
 								return own
 							end
 							local inst = res.Instance
 							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
 								lastSilentShot = { origin = origin, hit = res.Position, at = os.clock() }
+								if hookSeated then
+									seatedDiag.hits = seatedDiag.hits + 1
+									seatedDiag.reason = "hit"
+									seatedDiag.detail = tostring(inst.Name)
+								end
+							elseif hookSeated then
+								seatedDiag.reason = "blocker"
+								seatedDiag.detail = inst and tostring(inst.Name) or "nil"
 							end
 							if CONFIG.DebugShots then
 								bufferShot(origin, dir, res.Position, inst)
@@ -6004,4 +6107,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v84 loaded")
+print("[hsaim] v85 loaded")

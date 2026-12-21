@@ -2,13 +2,13 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-20 (`v84`: fixed v83's missing `end`; verified with real Luau `luau-compile` at O0/O1/O2)
+Last reviewed: 2026-12-20 (`v85`: seated diagnostics + seated camera-aim gate; local, NOT pushed)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v84`** (print `[hsaim] v84 loaded` only).
-- **GitHub `main` raw serves: `v84`** (split parts regenerated on push); local and remote match.
-- **Loadstring IS up to date with local code: YES**.
+- **Local `hsaim.lua` version: `v85`** (print `[hsaim] v85 loaded` only).
+- **GitHub `main` raw serves: `v84`** (split parts on remote are v84). Local v85 is NOT pushed.
+- **Loadstring IS up to date with local code: NO** (loadstring serves v84 until user says push).
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=84"))()`
 - Split fallback (two ~91KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -26,9 +26,59 @@ Last reviewed: 2026-12-20 (`v84`: fixed v83's missing `end`; verified with real 
 
 ---
 
+## Proven fixes that worked before (read this before diagnosing compile/load failures)
+
+These have already bitten the player at least twice. Check this list first; do not re-learn them.
+
+### 1. `attempt to call a nil value` after `loadstring` = compile failed and returned nil
+`loadstring` returns `nil, err` when the source does not compile, so `loadstring(...)()` throws `attempt to call a nil value` without showing the real compiler error. Always capture both returns when diagnosing:
+```lua
+local f, err = loadstring(game:HttpGet(".../hsaim.lua?v=NN"))
+print(f, err)
+```
+`attempt to call a nil value` is never proof that `loadstring`/`HttpGet` is missing; it usually means the downloaded script did not compile.
+
+### 2. `exceeded limit 200` / `out of local registers ... indexWrapped` (v82, fixed in v83)
+- **Symptom:** executor/compiler error `out of local registers when trying to allocate indexWrapped: exceeded limit 200` at the hook block (line ~5709, `local indexWrapped = wrap(indexHook)`).
+- **Cause:** the main chunk already had ~181 top-level locals, and the hook `do` block's `else` body added ~30 more locals in the same function. Lua/Luau allows at most 200 locals per function (locals in a top-level `do` block still count against the main chunk).
+- **Working fix that stays:** wrap the whole hook `else` body in an inner function `local function installHooks() ... end` and call `installHooks()` at the end of that `else` block (opened ~line 4773, called ~line 5788). Main chunk stays at ~183 locals; hook locals live in `installHooks`.
+- **Rule:** keep top-level locals well under 200. Put new hook locals inside `installHooks` or another inner function, not at top level. After wrapping, the variable names `indexWrapped`, `namecallHook`, etc. must live inside `installHooks`.
+
+### 3. Missing `end` on `installHooks` (v83, fixed in v84)
+- **Symptom:** same outward error `attempt to call a nil value`, and loadstring still "doesn't work" even though the 200-local wrapper was added.
+- **Cause:** v83 added `local function installHooks()` but omitted its closing `end` before `installHooks()`. Real compiler error: `SyntaxError: Expected 'end' (to close 'do' at line 4764), got <eof>`.
+- **Working fix that stays:** after `restoreHooks = function() ... end` (~line 5786) add one `end` to close `installHooks`, then `installHooks()`, then the existing `end` (closes `else`/`if`) and `end` (closes `do`). Verified by real Luau compiler at O0/O1/O2.
+- **Lesson:** when adding a wrapper function, add the matching `end` in the same edit and recompile before claiming it works.
+
+### 4. Verification rules after every `hsaim.lua` edit or push
+- **Use the real Luau compiler, not only `lupa`/Lua 5.1/LuaJIT.** `lupa`/Lua 5.1 missed the v83 syntax break and its limits differ from Luau. The reliable binary is `luau-compile.exe` from `https://github.com/luau-lang/luau/releases/latest` (`luau-windows.zip`), extracted to `%TEMP%\luau-bin`. Run:
+  ```
+  %TEMP%\luau-bin\luau-compile.exe --binary hsaim.lua
+  ```
+  Exit code 0 means the source compiles. Also test `-O0`, `-O1`, `-O2` when touching hook scopes.
+- **After `git push`, verify the actual file that `main` raw serves, not just the commit URL.** `raw.githubusercontent.com/.../main/...` can keep serving the previous version for seconds after a push. Check `https://raw.githubusercontent.com/PersonalQB/voidhide/<sha>/hsaim.lua` first (must match local hash), then poll `main` with a random cache-buster query (`?x=<random>`) until it contains `[hsaim] vNN loaded`. Confirm byte length/SHA-256 matches local.
+- **Split parts:** after every source change regenerate `hsaim_p1.lua` (first half, split on a newline near half) and `hsaim_p2.lua` (rest); assert byte-exact concatenation equals `hsaim.lua`; upload all three with the status file. Then verify raw `main` p1+p2 concatenation matches raw `main` `hsaim.lua` exactly.
+- **Cache-buster in the loadstring:** keep `?v=NN` bumped per push; if an executor somehow cached the prior raw body, add `&x=1` or a fresh random query to force a fetch.
+- **Single file works now:** after the missing `end` fix, `luau-compile` accepts the full 182KB `hsaim.lua` as one file (O1 bytecode 290840 bytes). The single-file loadstring is primary; the two-part split is only a fallback for executors that actually cap `HttpGet` response size.
+
 ## Current task (open)
 
-**v84 (pushed; raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0) ? v83 syntax fix.**
+**v85 (LOCAL only, NOT pushed) — seated/in-vehicle silent aim still dead + seated camera sits up/behind (user report after v84).**
+
+User: silent aim still does not work seated even after v82; when seated and aiming the camera is "more up and behind the player" instead of the usual back-right shoulder. That points at the vehicle aim path differing from the on-foot camera/shoulder shot:
+- **Seated camera gate (new behavior):** in `silentAimPoint`, if the game's shot-dir angle gate fails while `hookSeated`, the redirect is still allowed when the *visible camera* is on the target within the same `maxA` (`cam.CFrame.Position -> silentPos` vs `cam.CFrame.LookVector`). Counter `seatedDiag.camGate`. On foot unchanged.
+- **Seated ray gate relaxed:** `nearShotOrigin` doubles the camera/root tolerance while seated (`rtol = tol*2`); `looksLikeShot` accepts a near-vertical seated shot when either the shot dir OR the camera look dir points at `silentPos` (>=0.9).
+- **Wired the dormant `seatedDiag` counters:** `rays` (workspace Raycasts seen while seated), `shots` (passed `looksLikeShot`), `redirects` (got an aim point), `hits`, `fires`, `rewrites`, `camGate`, plus `reason`/`detail` of the last seated rejection: `shortdir`, `vert`, `origin`, `no-target`, `range`, `angle`, `react`, `pierce-nil`, `blocker:<part>`, `hit`. `ray=` shows last seated ray origin + dir length. F8 line `seatdiag:`.
+- `print("[hsaim] v85 loaded")`; `luau-compile` O0/O1/O2 exit 0; parts regenerated (p1=93245, p2=93237, total=186482, byte-identical).
+
+Live verify (load local hsaim.lua): sit in a car, aim at a ground player, fire. Read F8 `seatdiag:` and `seat:`/`silent:`:
+- `shots=0` with `rays` climbing: reason tells which gate (`origin`/`vert`/`shortdir`/`no-target`).
+- `shots` climbing, `redirects=0`: `reason=angle`/`range`/`react` (camera gate did not rescue: camera not within maxA of target).
+- `redirects` climbing, `hits=0`: `reason=blocker`, `detail=<part>` (own car/pierce).
+- `hits` climbing but no kills/HP drop: Fire rewrite/server side.
+Also note whether on-foot behavior is unchanged.
+
+**v84 (pushed; raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0) — v83 syntax fix.**
 
 v83 added `local function installHooks()` but omitted its closing `end`, so every loadstring failed to compile (nil) and threw `attempt to call a nil value`. v84 adds the missing `end` after `restoreHooks` and before `installHooks()`; the 200-local wrapper remains in place so the original `exceeded limit 200` register error is also fixed. Both single-file and split loadstrings concatenate to the identical source (p1=91104, p2=90966, total=182070 bytes, byte-identical).
 
@@ -356,6 +406,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 ## Priority backlog (next tasks)
 
 ### Immediate
+-0. **v85 (LOCAL, not pushed) live check — seated silent aim diagnostics + camera gate**: load local `hsaim.lua`, sit in a car, aim at a ground player, fire. Paste F8 `seatdiag:`, `seat:`, `silent:` lines. `seatdiag:` counters + `reason`/`detail` separate origin gate, vertical gate, empty target, angle/range/react gates, own-car blocker, and camera-gate rescues (`camGate`). `shots` rising with `redirects=0 reason=angle` means the camera-look fallback still failed; `reason=blocker detail=<part>` means pierce hit the car.
 -0. **v82 (LOCAL, not pushed) live check — seated / in-vehicle silent aim**: load the local `hsaim.lua` (not the loadstring; loadstring still serves v81 until pushed). Sit in a car, aim at a ground player, fire: F8 `seat:` should show `seated=true ownVeh=<car> vehBox=true`, `jump:` should show `myAir=false air=false` while driving, `silent: shots=` and `hits=` climb and `pierced=` counts own-car layers; check `server: blocked=` stays flat. Compare on-foot shooting (must be unchanged) and a seated/enclosed target (still skipped with `Car Wallbang` OFF). If shots still do not redirect, read `silent: shots=/gated=/skipped=` and `seat:` and paste F8 `silent:`/`seat:`/`jump:` lines.
 -1. **v81 (pushed, raw verified; loadstring currently serves this) live check - jump fights**: load `?v=81`; F8 `jump:` should show `air=true` (with `myAir`/`targetAir` matching who jumped) while hopping and `air=false` standing; `curveDeg` should stay ≤ `airGate` (12) when airborne and `gated=` should climb when the crosshair is further than that off target mid-jump; `reactHeld=` should not re-arm on every hop. Confirm grounded aim feels unchanged and 1v1 jump fights stop banning; if not, lower `Air Gate (deg)` to 8 and `Air Lead (st)` to 0 and check `server: blocked=`. Also still verify v80's `streamAlign:` (`samples`, `armed`, `vec.AimCam`) and `stealth:` (`humanize=true maxAngle=45 accuracy=100 cone=0.45`).
 -1. **v76 ban hardening live test (local only, NOT pushed)**: verify Debug Shots now draws 2D lines with zero workspace instances; check F8 `server: blocked= confirmed=` after bursts; if banned again, note whether `blocked=` climbs and whether `gated=` is moving; then try `SilentMaxAngle` lower / `SilentAccuracy` 75 / `SilentJitter` higher, or disable Silent Aim for a session to isolate.
@@ -383,6 +434,9 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-20** - v85 (LOCAL only, NOT pushed): seated silent-aim diagnostics + seated camera gate. `silentAimPoint` now allows a seated redirect the game-dir angle gate rejected when the visible camera is on the target within the same `maxA` (`seatedDiag.camGate`); `nearShotOrigin` doubles camera/root tolerance while seated and `looksLikeShot` accepts near-vertical seated shots when camera look points at `silentPos`; `seatedDiag` now wired (`rays/shots/redirects/hits/fires/rewrites/camGate/reason/detail/ray`) and printed as F8 `seatdiag:`; print `[hsaim] v85 loaded`; luau-compile O0/O1/O2 exit 0; parts p1=93245 p2=93237 total=186482 byte-identical.
+- **2026-12-20** - v84 pushed to `main` (`2aaea6b`, raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0, split concat byte-identical): fixed v83 syntax break. Added the missing `end` closing `installHooks` before its call, so the 200-local wrapper actually compiles. Recorded the recurring loadstring/limit failure history and verification rules in "Proven fixes that worked before".
+- **2026-12-20** - v83 pushed to `main` (`f599933`, later found broken): wrapped hook `else` body in `installHooks` to fix the 200-local compile limit, but omitted the function's closing `end`; loadstring returned nil (`attempt to call a nil value`). Superseded by v84.
 - **2026-12-20** - v82 (LOCAL only, NOT pushed): seated / in-vehicle silent-aim fix. `paramsWith` now clones `RaycastParams` with dot-call `params.Clone(params)` (the old `safeCall(params,"Clone")` returned nil for non-Instances, so `pierce` stopped on the first own-car blocker); `ownVehicle` invalidates on char/parent/seat change and caches bounding sphere `hookState.vehBox` from `GetBoundingBox` (descendant BasePart AABB fallback); `vehicleOf` gains `Humanoid.Sit` + parent-Model fallback; `hookSeated = seat or ownVehicleCache`; `nearShotOrigin` accepts origins inside `vehBox` + tol without `SeatPart`; `pierce` own-car fallback from parent model; `resolve` wall-check excludes `hookOwnVehicle`; `render` refreshes hook vehicle before `getTarget`; `isCharacterAirborne` returns false for `Sit`/`SeatPart` (seated no longer trips AirGate 12); F8 `seat:` line added; print `[hsaim] v82 loaded`; luaparser syntax ok. Loadstring still serves v81 until user says push.
 - **2026-12-20** - v81 pushed to `main` (`a79c173`, raw verified serving v81, sha256 matches local): jump-safe silent aim. Added `CONFIG.AirGate` (12°, slider `Air Gate (deg)`) and `CONFIG.AirLeadClamp` (1.5 studs, slider `Air Lead (st)`), CONFIG_RANGES `{0,45}` / `{0,4}`; new top-level helper `isCharacterAirborne`; `resolve` zeroes vertical prediction and caps horizontal lead while the target is airborne; `silentAimPoint` caps the redirect angle to `AirGate` while `streamState.air` (local or target airborne) and records `streamState.curveDeg`; render refreshes `myAir/targetAir/air` and keeps `silentAcquireAt` through ≤0.45 s same-target drops (`lastChar/lastSeen`); F8 `stealth:` gains `airGate=`, new `jump:` line; print `v81`; luaparser syntax ok; top-level locals ~191.
 - **2026-12-19** - v80 pushed to `main` (`345e41e`, raw verified serving v80, sha256 matches local): blatant-but-humanized silent aim. `Humanize` (default ON) adds reaction delay `ReactMs` (180 ms, `silentAcquireAt`/`silentReact`), angular spread cone `SilentCone` (0.45 deg, replaces skip-based `SilentAccuracy` when on), rolling headshot ratio `HeadRatio` (55%, `headShots`/`bodyShots`, 3-streak backstop); `Aim Stream Align` toggle rewrites Aim/Track/AimSync vector arg to the silently aligned direction only after runtime proof (`streamState.samples>=15` and ≥80% dot with Camera.LookVector ≥0.9), capped by `StreamTurnRate` (900 deg/s); merged `rewriteDir`+`rewriteArg` forward in the hook; sliders `Head Ratio`, `Spread Cone`, `Reaction (ms)`, gate slider 0–180; F8 `stealth:`/`streamAlign:` lines; one-time `StealthV80` migration lifts saved 10/88; print `v80`; luaparser ok; top-level locals 190.
