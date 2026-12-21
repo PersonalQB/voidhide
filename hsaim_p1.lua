@@ -2932,7 +2932,7 @@ local function buildMenu()
 		local btn = make("TextButton", {
 			Name = "tab_" .. key,
 			LayoutOrder = #tabButtons + 1,
-			Size = UDim2.new(0, 58, 1, 0),
+			Size = UDim2.new(0, 54, 1, 0),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
 			Text = label,
@@ -2981,9 +2981,11 @@ local function buildMenu()
 	local aimTabBtn = addTab("aim", "aim")
 	local namesTabBtn = addTab("names", "names")
 	local invTabBtn = addTab("inv", "inv")
+	local configTabBtn = addTab("config", "config")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
 	local invPage = addPage("inv")
+	local configPage = addPage("config")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
 	end)
@@ -2993,6 +2995,111 @@ local function buildMenu()
 	invTabBtn.MouseButton1Click:Connect(function()
 		selectTab("inv")
 	end)
+
+	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
+	-- saver writes, plus one clipboard button. Pure UI: no hooks, no remotes.
+	local function addConfigTab()
+		local status = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = DIM,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, configPage)
+		local copyBtn = make("TextButton", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, -4, 0, 30),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = "copy config",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, configPage)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, copyBtn)
+		local preview = make("TextLabel", {
+			LayoutOrder = 3,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = TEXT,
+			TextSize = 10,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, configPage)
+
+		local function configText()
+			local keys = {}
+			for key, v in pairs(CONFIG) do
+				local ok, enc = pcall(encodeValue, v)
+				if ok and enc ~= nil then
+					keys[#keys + 1] = key
+				end
+			end
+			table.sort(keys)
+			local lines = { "hsaim_config v2" }
+			for _, key in ipairs(keys) do
+				local ok, enc = pcall(encodeValue, CONFIG[key])
+				if ok and enc ~= nil then
+					lines[#lines + 1] = key .. "=" .. enc
+				end
+			end
+			return table.concat(lines, "\n")
+		end
+
+		local function configRefresh()
+			local txt = configText()
+			local _, newlines = txt:gsub("\n", "\n")
+			preview.Text = txt
+			status.Text = string.format(
+				"current config  %d keys  (hsaim_config v2, same format as hsaim_config.txt)\ncopy it, then paste over the file to restore these settings",
+				newlines + 1
+			)
+		end
+
+		copyBtn.MouseButton1Click:Connect(function()
+			local txt = configText()
+			local fns = {}
+			if type(setclipboard) == "function" then
+				fns[#fns + 1] = setclipboard
+			end
+			if type(toclipboard) == "function" then
+				fns[#fns + 1] = toclipboard
+			end
+			if type(writeclipboard) == "function" then
+				fns[#fns + 1] = writeclipboard
+			end
+			local res = "no clipboard"
+			for _, fn in ipairs(fns) do
+				if pcall(fn, txt) then
+					res = "copied"
+					break
+				end
+			end
+			copyBtn.Text = res
+			task.delay(1.2, function()
+				if copyBtn and copyBtn.Parent then
+					copyBtn.Text = "copy config"
+				end
+			end)
+		end)
+		configTabBtn.MouseButton1Click:Connect(function()
+			configRefresh()
+			selectTab("config")
+		end)
+		configRefresh()
+	end
+	addConfigTab()
 	selectTab("aim")
 
 	-- drag
@@ -3027,53 +3134,3 @@ local function buildMenu()
 	end
 
 	title.InputBegan:Connect(beginDrag)
-	titleLabel.InputBegan:Connect(beginDrag)
-
-	-- rows
-	local function addAimMode()
-		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
-		make("TextLabel", {
-			Size = UDim2.new(1, -90, 1, 0),
-			Position = UDim2.new(0, 4, 0, 0),
-			BackgroundTransparency = 1,
-			Text = "Aim Mode",
-			TextColor3 = TEXT,
-			TextSize = 13,
-			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, row)
-		local btn = make("TextButton", {
-			Size = UDim2.new(0, 74, 0, 22),
-			Position = UDim2.new(1, -78, 0.5, -11),
-			BackgroundColor3 = ROWBG,
-			BorderSizePixel = 0,
-			Text = CONFIG.AimMode,
-			TextColor3 = TEXT,
-			TextSize = 12,
-			Font = Enum.Font.Code,
-			AutoButtonColor = false,
-		}, row)
-		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
-		btn.MouseButton1Click:Connect(function()
-			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
-			btn.Text = CONFIG.AimMode
-			if CONFIG.AimMode == "Hold" then
-				toggled = false
-				aiming = false
-			end
-			scheduleSave()
-		end)
-	end
-
-	local function addFovMode()
-		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
-		make("TextLabel", {
-			Size = UDim2.new(1, -90, 1, 0),
-			Position = UDim2.new(0, 4, 0, 0),
-			BackgroundTransparency = 1,
-			Text = "FOV Mode",
-			TextColor3 = TEXT,
-			TextSize = 13,
-			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, row)
