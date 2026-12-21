@@ -1,4 +1,3 @@
-			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
 				return
 			end
 			local delta = realMouseLocation() - start
@@ -2775,6 +2774,7 @@ do
 				end)
 			end
 		end
+		end
 		installHooks()
 	end
 end
@@ -2994,4 +2994,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v83 loaded")
+print("[hsaim] v84 loaded")

@@ -3007,3 +3007,4 @@ local function buildMenu()
 				conn:Disconnect()
 				return
 			end
+			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then

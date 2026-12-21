@@ -1,32 +1,36 @@
-# hsaim — Project Status
+# hsaim ? Project Status
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-20 (`v83`: hook block wrapped in `installHooks()` so the main chunk stays under the 200-local Lua/Luau compile limit)
+Last reviewed: 2026-12-20 (`v84`: fixed v83's missing `end`; verified with real Luau `luau-compile` at O0/O1/O2)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v83`** (print `[hsaim] v83 loaded` only).
-- **GitHub `main` raw serves: `v83`** (split parts regenerated on push); local and remote match.
+- **Local `hsaim.lua` version: `v84`** (print `[hsaim] v84 loaded` only).
+- **GitHub `main` raw serves: `v84`** (split parts regenerated on push); local and remote match.
 - **Loadstring IS up to date with local code: YES**.
-- Loadstring now live (v83 is split in two ~91KB parts because executor HttpGet chokes near 200KB; concatenated before `loadstring`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=83") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=83"))()`
+- Primary loadstring (single fetch; real Luau compiler accepts the whole file):
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=84"))()`
+- Split fallback (two ~91KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=84") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=84"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
-> **Compile-limit note (v83):** an executor reported `out of local registers when trying to allocate indexWrapped: exceeded limit 200` at the hook block. The main chunk already had ~181 top-level locals; the `else` body of the hook `do` block added ~30 more locals in the same function. It is now wrapped in `local function installHooks() ... end; installHooks()` (lines ~4770 and ~5787), keeping the main chunk at ~183 locals. Any future top-level locals must stay well under 200 in the main chunk; hook-block additions belong inside `installHooks` or another inner function. Verified with `lupa` Lua 5.1/LuaJIT `loadstring` compile ok (before: `main function has more than 200 local variables` at the hook block).
+> **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
+
+> **Compile-limit note (v83/v84):** an executor reported `out of local registers when trying to allocate indexWrapped: exceeded limit 200` at the hook block on v82. The main chunk already had ~181 top-level locals; the `else` body of the hook `do` block added ~30 more locals in the same function. It is now wrapped in `local function installHooks() ... end; installHooks()` (lines ~4773 and ~5788), keeping the main chunk at ~183 locals. Any future top-level locals must stay well under 200 in the main chunk; hook-block additions belong inside `installHooks` or another inner function. Always re-check with `luau-compile.exe`.
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
 >
-> **Push rule (user, 2026-12-16): DO NOT push unless the user explicitly says so.** Commit/push only on their word. Every time, before ending a reply that touched `hsaim.lua` or `hsaim-status.md`, remind the player that local edits are not live for them until they say to push — the loadstring pulls from GitHub `main`. When they do say push: `git add hsaim.lua hsaim-status.md && git commit && git push`, then confirm the raw URL serves the new `vNN` before replying.
+> **Push rule (user, 2026-12-16): DO NOT push unless the user explicitly says so.** Commit/push only on their word. Every time, before ending a reply that touched `hsaim.lua` or `hsaim-status.md`, remind the player that local edits are not live for them until they say to push ? the loadstring pulls from GitHub `main`. When they do say push: `git add hsaim.lua hsaim-status.md hsaim_p1.lua hsaim_p2.lua && git commit && git push`, then confirm the raw URL serves the new `vNN` before replying.
 
 ---
 
 ## Current task (open)
 
-**v83 (pushed `f599933`; raw verified serving v83, Lua 5.1/LuaJIT compile ok) — compile-time 200-local limit fixed.**
+**v84 (pushed; raw verified serving v84, real Luau `luau-compile` O0/O1/O2 exit 0) ? v83 syntax fix.**
 
-Executor compile error on v82: `out of local registers when trying to allocate indexWrapped: exceeded limit 200` (at the hook block, `local indexWrapped = wrap(indexHook)`). Cause: the main chunk already had ~181 top-level locals and the hook do-block's `else` body added ~30 more in the same function. Fix: wrapped that body in `local function installHooks() ... end` and call `installHooks()` at its end (lines ~4770, ~5787); no behavior change. Verified compile with Lua 5.1/LuaJIT (same 200-local limit) and luaparser. v82 seated/vehicle work unchanged below.
+v83 added `local function installHooks()` but omitted its closing `end`, so every loadstring failed to compile (nil) and threw `attempt to call a nil value`. v84 adds the missing `end` after `restoreHooks` and before `installHooks()`; the 200-local wrapper remains in place so the original `exceeded limit 200` register error is also fixed. Both single-file and split loadstrings concatenate to the identical source (p1=91104, p2=90966, total=182070 bytes, byte-identical).
 
 **v82 (pushed `ded9b68`; raw verified serving v82) — silent aim stops working when seated / in a vehicle: fixed.**
 

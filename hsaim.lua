@@ -5784,6 +5784,7 @@ do
 				end)
 			end
 		end
+		end
 		installHooks()
 	end
 end
@@ -6003,4 +6004,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v83 loaded")
+print("[hsaim] v84 loaded")
