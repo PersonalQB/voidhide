@@ -52,6 +52,8 @@ local CONFIG = {
 	AimStreamAlign = false, -- rewrite Aim/Track/AimSync to the target once proven direction-like
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
+	AirGate = 12, -- degrees: max redirect bend while shooter or target is airborne
+	AirLeadClamp = 1.5, -- studs: cap on prediction lead while airborne (jump arc is never led)
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	DebugShots = false, -- draw shot ray line + damage dealt on screen
 	VisualAim = true, -- move the real camera onto the target
@@ -113,6 +115,8 @@ local CONFIG_RANGES = {
 	ReactMs = { 0, 400 },
 	HeadRatio = { 0, 100 },
 	StreamTurnRate = { 100, 2000 },
+	AirGate = { 0, 45 },
+	AirLeadClamp = { 0, 4 },
 }
 
 -- tostring() is the only reliable read here: v.EnumType.Name throws
@@ -1001,6 +1005,33 @@ local function vehicleFromHit(hitInst, char, hum)
 	return nil
 end
 
+-- True while the character is jumping / falling. FloorMaterial catches the
+-- whole arc (including the apex, where vertical velocity crosses zero) and the
+-- root velocity fallback covers rigs that never set FloorMaterial.
+local function isCharacterAirborne(char, hum)
+	if not char then
+		return false
+	end
+	if hum then
+		local ok, fm = pcall(function()
+			return hum.FloorMaterial
+		end)
+		if ok and fm == Enum.Material.Air then
+			return true
+		end
+	end
+	local root = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+	if root then
+		local ok, v = pcall(function()
+			return root.AssemblyLinearVelocity
+		end)
+		if ok and typeof(v) == "Vector3" and math.abs(v.Y) > 6 then
+			return true
+		end
+	end
+	return false
+end
+
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
@@ -1036,7 +1067,19 @@ local function resolve(plr, cam, fov, ref)
 		vel = part.AssemblyLinearVelocity
 	end)
 	if CONFIG.Prediction > 0 and typeof(vel) == "Vector3" and vel.Magnitude > 0.01 then
-		pos = pos + vel * CONFIG.Prediction
+		local lead = vel * CONFIG.Prediction
+		if isCharacterAirborne(char, hum) then
+			-- never lead the jump arc: vertical velocity flips sign mid-jump, so
+			-- leading it aimed 3-5 studs above/below the real body and the
+			-- redirected shot visibly bent away from the crosshair
+			lead = Vector3.new(lead.X, 0, lead.Z)
+			local cap = CONFIG.AirLeadClamp or 0
+			local lm = lead.Magnitude
+			if cap > 0 and lm > cap then
+				lead = lead * (cap / lm)
+			end
+		end
+		pos = pos + lead
 	end
 
 	local delta = pos - origin
@@ -1116,9 +1159,31 @@ local streamState = {
 	aim = nil, -- last aligned unit direction we told the server
 	aimAt = 0,
 	acquireChar = nil, -- what silentChar was last frame, to detect a new engagement
+	lastChar = nil, -- previous non-nil silentChar, so a one-frame drop is not a new engagement
+	lastSeen = -1e9, -- os.clock() the current silentChar was last actively tracked
+	myAir = false, -- local player is airborne this frame (refreshed in render)
+	targetAir = false, -- silent target is airborne this frame
+	air = false, -- either side airborne: airborne gate + jump-safe lead apply
+	curveDeg = 0, -- last measured angle between the game's shot dir and the redirect
 }
 local silentCarSkip = false
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
+local hookSeated = false -- local player is sitting in a seat; refreshed in render
+local hookSeatPart = nil -- the Seat/base part the local player sits on (hook-safe cached)
+-- Seated-shooter diagnostics for F8: rays = workspace Raycasts seen while
+-- seated, shots = passed looksLikeShot, redirects = got a silent aim point,
+-- hits = landed on the target char, fires = WeaponRemotes.Fire while seated,
+-- reason/detail = why the last seated ray did not land.
+local seatedDiag = {
+	rays = 0,
+	shots = 0,
+	redirects = 0,
+	hits = 0,
+	fires = 0,
+	rewrites = 0,
+	reason = "none",
+	detail = "none",
+}
 local refreshHookVehicle = function() end
 local setMouseHook = function() end -- installed later, no-op until then
 
@@ -2585,10 +2650,33 @@ local function render(dt)
 			silentScreen = Vector2.new(sp.X, sp.Y)
 		end
 	end
-	-- a new engagement restarts the reaction clock; the same target does not
-	if silentChar ~= streamState.acquireChar then
-		streamState.acquireChar = silentChar
-		silentAcquireAt = os.clock()
+	-- a new engagement restarts the reaction clock; the same target does not,
+	-- and a brief drop (target clipped by the ring edge mid-jump) within 0.45s
+	-- counts as the same engagement so the reaction hold does not re-arm on
+	-- every hop
+	local acqNow = os.clock()
+	if silentChar then
+		if silentChar ~= streamState.acquireChar then
+			local gap = acqNow - (streamState.lastSeen or -1e9)
+			local flicker = streamState.acquireChar == nil and streamState.lastChar == silentChar and gap <= 0.45
+			streamState.acquireChar = silentChar
+			if not flicker then
+				silentAcquireAt = acqNow
+			end
+		end
+		streamState.lastChar = silentChar
+		streamState.lastSeen = acqNow
+	else
+		streamState.acquireChar = nil
+	end
+	-- airborne state for the jump-safe gate and prediction: read after the
+	-- target/silent character refresh so both sides of the fight are known
+	do
+		local myCh = LocalPlayer.Character
+		local myHum = myCh and myCh:FindFirstChildOfClass("Humanoid")
+		streamState.myAir = (myCh and isCharacterAirborne(myCh, myHum)) and true or false
+		streamState.targetAir = (silentChar and isCharacterAirborne(silentChar, silentHum)) and true or false
+		streamState.air = streamState.myAir or streamState.targetAir
 	end
 	setMouseHook(CONFIG.SilentAim)
 
@@ -3319,6 +3407,12 @@ local function buildMenu()
 	end)
 	addSlider("Aim Gate (deg)", 0, 180, 5, "SilentMaxAngle", function(v)
 		return string.format("%d deg", v)
+	end)
+	addSlider("Air Gate (deg)", 0, 45, 1, "AirGate", function(v)
+		return string.format("%d deg", v)
+	end)
+	addSlider("Air Lead (st)", 0, 4, 0.1, "AirLeadClamp", function(v)
+		return string.format("%.2f st", v)
 	end)
 	addSlider("Silent Accuracy", 10, 100, 5, "SilentAccuracy", function(v)
 		return string.format("%d%%", v)
@@ -4428,7 +4522,8 @@ local function collectDump()
 	add("aimstream: remote=", tostring(shotTelemetry.aimRemote), " ago=", string.format("%.2f", os.clock() - shotTelemetry.aimAt), " argc=", tostring(shotTelemetry.aimArgc), " vec=", tostring(shotTelemetry.aimVec), " vec.AimCam=", tostring(shotTelemetry.aimVecDotCam), " args=", tostring(shotTelemetry.aimSample))
 	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
-	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact))
+	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact), " airGate=", tostring(CONFIG.AirGate))
+	add("jump: air=", tostring(streamState.air), " myAir=", tostring(streamState.myAir), " targetAir=", tostring(streamState.targetAir), " airGate=", tostring(CONFIG.AirGate), " airLeadClamp=", tostring(CONFIG.AirLeadClamp), " curveDeg=", string.format("%.1f", streamState.curveDeg or 0))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -4773,10 +4868,22 @@ do
 				return nil
 			end
 			local maxA = CONFIG.SilentMaxAngle or 0
-			if maxA > 0 and origLen > 0.001 then
-				local cosA = math.cos(math.rad(maxA))
+			local airGate = CONFIG.AirGate or 0
+			if streamState.air and airGate > 0 and (maxA <= 0 or airGate < maxA) then
+				-- while either player is airborne the camera lags the jump arc;
+				-- a wide redirect then bends the bullet visibly and diverges from
+				-- the streamed aim, which is the pattern the server flags
+				maxA = airGate
+			end
+			if origLen > 0.001 then
 				local dot = (origDir.X * dx + origDir.Y * dy + origDir.Z * dz) / (origLen * dist)
-				if dot < cosA then
+				if dot > 1 then
+					dot = 1
+				elseif dot < -1 then
+					dot = -1
+				end
+				streamState.curveDeg = math.deg(math.acos(dot))
+				if maxA > 0 and dot < math.cos(math.rad(maxA)) then
 					silentGated = silentGated + 1
 					return nil
 				end
@@ -4837,7 +4944,7 @@ do
 				return true
 			end
 			local hum = safeCall(ch, "FindFirstChildOfClass", "Humanoid")
-			local seat = hum and hum.SeatPart
+			local seat = hookSeatPart or (hum and hum.SeatPart)
 			if seat and (origin - seat.Position).Magnitude <= tol then
 				return true
 			end
@@ -4845,12 +4952,31 @@ do
 			-- sits far from the camera, root and seat. Accept any origin inside
 			-- the own vehicle's box so the seated shot still reaches the hook.
 			-- Gated on actually being in a seat, so no walking ray gains this path.
-			if hookOwnVehicle and seat then
-				local size = safeCall(hookOwnVehicle, "GetExtentsSize")
-				local pivot = safeCall(hookOwnVehicle, "GetPivot")
-				if typeof(size) == "Vector3" and typeof(pivot) == "CFrame" then
-					local radius = size.Magnitude * 0.5 + tol
-					if (origin - pivot.Position).Magnitude <= radius then
+			if seat then
+				local veh = hookOwnVehicle
+				if not veh then
+					-- render may not have the car yet (first frames after entering):
+					-- resolve it from the seat now, namecall-free
+					veh = safeCall(seat, "FindFirstAncestorOfClass", "Model")
+					if not veh then
+						local p = seat.Parent
+						if p and p ~= Workspace then
+							veh = p
+						end
+					end
+				end
+				if veh then
+					local size = safeCall(veh, "GetExtentsSize")
+					local pivot = safeCall(veh, "GetPivot")
+					if typeof(size) == "Vector3" and typeof(pivot) == "CFrame" then
+						local radius = size.Magnitude * 0.5 + tol
+						if (origin - pivot.Position).Magnitude <= radius then
+							return true
+						end
+					end
+					-- car container without an extents box (folder/custom rig):
+					-- fall back to a wider seat radius so muzzle parts still pass
+					if typeof(size) ~= "Vector3" and (origin - seat.Position).Magnitude <= tol * 2 then
 						return true
 					end
 				end
@@ -4867,7 +4993,19 @@ do
 			end
 			local u = dir.Unit
 			if math.abs(u.Y) > 0.9 then
-				return false -- ground / step / slope probe
+				-- ground / step / slope probe, unless a seated shot from a high
+				-- third-person car camera is genuinely aimed down at the target
+				local ok = false
+				if hookSeated and silentPos then
+					local tx, ty, tz = silentPos.X - origin.X, silentPos.Y - origin.Y, silentPos.Z - origin.Z
+					local tl = math.sqrt(tx * tx + ty * ty + tz * tz)
+					if tl > 0.01 then
+						ok = (u.X * tx + u.Y * ty + u.Z * tz) / tl >= 0.9
+					end
+				end
+				if not ok then
+					return false
+				end
 			end
 			return nearShotOrigin(origin, Workspace.CurrentCamera)
 		end
@@ -4954,15 +5092,34 @@ do
 		-- game's params (it excludes the character, not the interior), so a
 		-- shot fired from inside a car died on its own roof. Memoised: the
 		-- SeatPart walk is not cheap enough for every cast.
-		local ownVehicleCache, ownVehicleAt = nil, 0
+		local ownVehicleCache, ownVehicleAt, ownVehicleSeated = nil, 0, false
 		local function ownVehicle()
+			local ch = LocalPlayer.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			local seat = nil
+			if hum then
+				local okS, sp = pcall(function()
+					return hum.SeatPart
+				end)
+				if okS and typeof(sp) == "Instance" then
+					seat = sp
+				end
+			end
+			local seatedNow = seat ~= nil
+			if seatedNow ~= ownVehicleSeated then
+				-- entering/leaving a seat invalidates the cached car immediately;
+				-- a 0.5s stale nil here rejected the first seated shots
+				ownVehicleSeated = seatedNow
+				ownVehicleAt = 0
+				ownVehicleCache = nil
+			end
+			hookSeated = seatedNow
+			hookSeatPart = seat
 			local now = os.clock()
 			if now - ownVehicleAt < 0.5 then
 				return ownVehicleCache
 			end
 			ownVehicleAt = now
-			local ch = LocalPlayer.Character
-			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 			ownVehicleCache = ch and vehicleOf(ch, hum) or nil
 			return ownVehicleCache
 		end
@@ -4982,12 +5139,24 @@ do
 		-- budget so it cannot starve the target vehicle's depth and silently
 		-- drop the redirect on the first roof/window part.
 		local OWN_PIERCE_BONUS = 3
+		local SEATED_PIERCE_BONUS = 6
 
 		local function pierce(self, origin, dir, params, char, vehicle, hum, myVehicle)
 			local layers = {}
 			local last = nil
 			local depth = math.max(1, math.floor(CONFIG.SilentPierceDepth))
-			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS) or 0
+			-- fall back to the seat's car when render has not resolved the own
+			-- vehicle yet (first frames after getting in)
+			if not myVehicle and hookSeated and hookSeatPart then
+				myVehicle = safeCall(hookSeatPart, "FindFirstAncestorOfClass", "Model")
+				if not myVehicle then
+					local p = hookSeatPart.Parent
+					if p and p ~= Workspace then
+						myVehicle = p
+					end
+				end
+			end
+			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS + (hookSeated and SEATED_PIERCE_BONUS or 0)) or 0
 			local targetUsed, ownUsed = 0, 0
 			local maxSteps = depth + ownDepth
 			for _ = 1, maxSteps do
@@ -5016,7 +5185,18 @@ do
 				local blocker, ownPart = nil, false
 				if myVehicle and safeCall(inst, "IsDescendantOf", myVehicle) then
 					blocker, ownPart = inst, true
-				elseif vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
+				elseif hookSeated and hookSeatPart and char then
+					-- own car parts not under the resolved model (split/folder rig):
+					-- compare the model the blocker belongs to with the seat's car
+					local seatModel = safeCall(hookSeatPart, "FindFirstAncestorOfClass", "Model")
+					if seatModel and seatModel ~= char and seatModel ~= Workspace then
+						local im = safeCall(inst, "FindFirstAncestorOfClass", "Model")
+						if im == seatModel and not safeCall(inst, "IsDescendantOf", char) then
+							blocker, ownPart = inst, true
+						end
+					end
+				end
+				if not blocker and vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
 					blocker = inst
 				elseif char and hum and not vehicle and res.Position and silentPos
 					and (res.Position - silentPos).Magnitude <= 24 then
@@ -5197,6 +5377,9 @@ do
 				local camNow = Workspace.CurrentCamera
 				if okLeaf and leaf == "Fire" and pname == "WeaponRemotes" then
 					local fd = (typeof(a2) == "Vector3" and a2.Magnitude > 0.0001) and a2 or nil
+					if hookSeated then
+						seatedDiag.fires = seatedDiag.fires + 1
+					end
 					shotTelemetry.fireAt = os.clock()
 					shotTelemetry.fireArgc = argc
 					shotTelemetry.fireA4 = fmtShort(a4, 0)
@@ -5214,15 +5397,25 @@ do
 					-- says otherwise; with it, dir + hit agree and stay within the aim gate.
 					local sh = lastSilentShot
 					if sh then
-						if os.clock() - sh.at > 0.35 then
+						local age = os.clock() - sh.at
+						if age > 0.35 then
 							lastSilentShot = nil
-						elseif typeof(a1) == "Vector3" and typeof(a2) == "Vector3" and (a1 - sh.origin).Magnitude <= 0.25 then
-							local toHit = sh.hit - a1
-							if toHit.Magnitude > 0.05 and a2.Magnitude > 0.0001 then
-								rewriteDir = toHit.Unit * a2.Magnitude
-								lastSilentShot = nil
-								silentFireRewrites = silentFireRewrites + 1
-								shotTelemetry.fireRewritten = true
+						elseif typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
+							local od = (a1 - sh.origin).Magnitude
+							-- on foot Fire carries the exact ray origin; seated it can
+							-- carry the car/muzzle origin instead, so also accept a
+							-- fresh redirect (any origin) or a seated origin near the car
+							if od <= 0.25 or age <= 0.15 or (hookSeated and od <= 60) then
+								local toHit = sh.hit - a1
+								if toHit.Magnitude > 0.05 and a2.Magnitude > 0.0001 then
+									rewriteDir = toHit.Unit * a2.Magnitude
+									lastSilentShot = nil
+									silentFireRewrites = silentFireRewrites + 1
+									shotTelemetry.fireRewritten = true
+									if hookSeated then
+										seatedDiag.rewrites = seatedDiag.rewrites + 1
+									end
+								end
 							end
 						end
 					end
@@ -5703,4 +5896,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v80 loaded")
+print("[hsaim] v81 loaded")
