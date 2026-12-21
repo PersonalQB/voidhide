@@ -9,7 +9,9 @@ Last reviewed: 2026-12-20 (`v82`: seated / in-vehicle silent-aim fix — pushed 
 - **Local `hsaim.lua` version: `v82`** (print `[hsaim] v82 loaded` only).
 - **GitHub `main` raw serves: `v82`** (pushed `ded9b68`); local and remote match.
 - **Loadstring IS up to date with local code: YES**.
-- Loadstring now live: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=82"))()`
+- Loadstring now live (v82 is split in two ~91KB parts because executor HttpGet chokes near 200KB; concatenated before `loadstring`):
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=82") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=82"))()`
+- Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
