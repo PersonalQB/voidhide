@@ -752,7 +752,7 @@ local internalRef = false
 -- and the hook must see this local, not a global shadow
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
-local hookState = { couldHook = false, namecall = false, mouse = false }
+local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil }
 
 local function realMouseLocation()
 	internalRef = true
@@ -907,6 +907,21 @@ local function vehicleOf(char, hum)
 		if ok and has then
 			return parent
 		end
+		-- Custom car systems can parent the character under the vehicle and set
+		-- Humanoid.Sit without ever exposing a SeatPart. Trust Sit plus the
+		-- parent model so the own-vehicle pierce/origin paths still engage.
+		local okSit, sit = pcall(function()
+			return hum.Sit
+		end)
+		if okSit and sit then
+			if parent:IsA("Model") then
+				return parent
+			end
+			local pm = parent:FindFirstAncestorOfClass("Model")
+			if pm and pm ~= Workspace then
+				return pm
+			end
+		end
 	end
 	return nil
 end
@@ -1005,6 +1020,8 @@ local function vehicleFromHit(hitInst, char, hum)
 	return nil
 end
 
+local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
+
 -- True while the character is jumping / falling. FloorMaterial catches the
 -- whole arc (including the apex, where vertical velocity crosses zero) and the
 -- root velocity fallback covers rigs that never set FloorMaterial.
@@ -1013,6 +1030,14 @@ local function isCharacterAirborne(char, hum)
 		return false
 	end
 	if hum then
+		-- a seated Humanoid reports FloorMaterial Air and can have vertical
+		-- vehicle velocity, which must not trip the jump gate while driving
+		local okSeat, sit, sp = pcall(function()
+			return hum.Sit, hum.SeatPart
+		end)
+		if okSeat and (sit or sp ~= nil) then
+			return false
+		end
 		local ok, fm = pcall(function()
 			return hum.FloorMaterial
 		end)
@@ -1102,6 +1127,14 @@ local function resolve(plr, cam, fov, ref)
 		internalRay = true
 		local vehicle = vehicleOf(char, hum)
 		local wp = excludeVehicle(rayParams, vehicle, char)
+		-- seated shooters: the camera sits in/behind their own car, so the
+		-- camera->target visibility ray was hitting the shooter's own shell and
+		-- rejecting every target while in a vehicle
+		local myVeh = hookOwnVehicle
+		local myChar = LocalPlayer.Character
+		if myVeh and myChar and myVeh ~= vehicle then
+			wp = excludeVehicle(wp, myVeh, myChar)
+		end
 		local okRay, hit = pcall(function()
 			return Workspace:Raycast(origin, delta, wp)
 		end)
@@ -1167,7 +1200,6 @@ local streamState = {
 	curveDeg = 0, -- last measured angle between the game's shot dir and the redirect
 }
 local silentCarSkip = false
-local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
 local hookSeated = false -- local player is sitting in a seat; refreshed in render
 local hookSeatPart = nil -- the Seat/base part the local player sits on (hook-safe cached)
 -- Seated-shooter diagnostics for F8: rays = workspace Raycasts seen while
@@ -2542,6 +2574,10 @@ local function render(dt)
 	table.insert(filterList, Workspace.CurrentCamera)
 	rayParams.FilterDescendantsInstances = filterList
 
+	-- refresh own seat/car before target resolution: resolve() wall-check
+	-- excludes the shooter's own vehicle through hookOwnVehicle
+	hookOwnVehicle = refreshHookVehicle()
+
 	local centerMode = isCenterMode()
 	local ref = referencePoint(cam, centerMode)
 	local targetPart, targetPos, targetPlr
@@ -2614,8 +2650,6 @@ local function render(dt)
 		end
 	end
 	silentCarSkip = false
-	-- memoised 0.5s; done here so the namecall hook never has to look it up
-	hookOwnVehicle = refreshHookVehicle()
 	if silentPart and silentVehicle then
 		local exposed = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
 		if exposed then
@@ -4524,6 +4558,7 @@ local function collectDump()
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact), " airGate=", tostring(CONFIG.AirGate))
 	add("jump: air=", tostring(streamState.air), " myAir=", tostring(streamState.myAir), " targetAir=", tostring(streamState.targetAir), " airGate=", tostring(CONFIG.AirGate), " airLeadClamp=", tostring(CONFIG.AirLeadClamp), " curveDeg=", string.format("%.1f", streamState.curveDeg or 0))
+	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -4950,21 +4985,18 @@ do
 			end
 			-- seated shooters: the game can cast from a vehicle muzzle part that
 			-- sits far from the camera, root and seat. Accept any origin inside
-			-- the own vehicle's box so the seated shot still reaches the hook.
-			-- Gated on actually being in a seat, so no walking ray gains this path.
-			if seat then
-				local veh = hookOwnVehicle
-				if not veh then
-					-- render may not have the car yet (first frames after entering):
-					-- resolve it from the seat now, namecall-free
-					veh = safeCall(seat, "FindFirstAncestorOfClass", "Model")
-					if not veh then
-						local p = seat.Parent
-						if p and p ~= Workspace then
-							veh = p
-						end
+			-- the own vehicle's cached bounds, whether the car seats the Humanoid
+			-- or only parents the character. Gated on actually being seated.
+			if hookSeated or seat then
+				local box = hookState.vehBox
+				if box then
+					local dx, dy, dz = origin.X - box.x, origin.Y - box.y, origin.Z - box.z
+					local rr = box.r + tol
+					if dx * dx + dy * dy + dz * dz <= rr * rr then
+						return true
 					end
 				end
+				local veh = hookOwnVehicle
 				if veh then
 					local size = safeCall(veh, "GetExtentsSize")
 					local pivot = safeCall(veh, "GetPivot")
@@ -4974,11 +5006,9 @@ do
 							return true
 						end
 					end
-					-- car container without an extents box (folder/custom rig):
-					-- fall back to a wider seat radius so muzzle parts still pass
-					if typeof(size) ~= "Vector3" and (origin - seat.Position).Magnitude <= tol * 2 then
-						return true
-					end
+				end
+				if seat and (origin - seat.Position).Magnitude <= tol * 2 then
+					return true
 				end
 			end
 			return false
@@ -5050,7 +5080,18 @@ do
 			if not params or #extra == 0 then
 				return params
 			end
-			local copy = safeCall(params, "Clone")
+			-- Dot-call, never params:Clone(): a namecall on this datatype inside
+			-- the hook still overwrites the thread's namecall method that
+			-- oldNamecall reads, corrupting the forwarded Workspace:Raycast.
+			-- safeCall uses the game metatable's __index, which only indexes
+			-- Instances, so it returned nil for RaycastParams and piercing
+			-- silently died on the first blocker (own car roof/window).
+			local okClone, copy = pcall(function()
+				return params.Clone(params)
+			end)
+			if not okClone then
+				copy = safeCall(params, "Clone")
+			end
 			if not copy then
 				return nil
 			end
@@ -5088,11 +5129,60 @@ do
 		-- every shot stutters mobile.
 		local learnedVehicle = setmetatable({}, { __mode = "k" })
 
+		-- Bounding sphere of the shooter's car, computed in render (never inside
+		-- the namecall hook) so the hook only compares one vector. Model
+		-- GetBoundingBox covers the normal case; folders/custom rigs fall back
+		-- to a point-cloud AABB over descendant BaseParts.
+		local function vehicleBoxOf(veh)
+			if not veh then
+				return nil
+			end
+			local okBB, cf, size = pcall(function()
+				return veh:GetBoundingBox()
+			end)
+			if okBB and typeof(cf) == "CFrame" and typeof(size) == "Vector3" then
+				local r = size.Magnitude * 0.5
+				if r > 0.5 then
+					local p = cf.Position
+					return { x = p.X, y = p.Y, z = p.Z, r = r }
+				end
+			end
+			local desc = safeCall(veh, "GetDescendants")
+			if type(desc) ~= "table" then
+				return nil
+			end
+			local minX, minY, minZ = math.huge, math.huge, math.huge
+			local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+			local any = false
+			for _, d in ipairs(desc) do
+				if safeCall(d, "IsA", "BasePart") then
+					local okP, p, s = pcall(function()
+						return d.Position, d.Size
+					end)
+					if okP and typeof(p) == "Vector3" and typeof(s) == "Vector3" then
+						local r = s.Magnitude * 0.5
+						minX, maxX = math.min(minX, p.X - r), math.max(maxX, p.X + r)
+						minY, maxY = math.min(minY, p.Y - r), math.max(maxY, p.Y + r)
+						minZ, maxZ = math.min(minZ, p.Z - r), math.max(maxZ, p.Z + r)
+						any = true
+					end
+				end
+			end
+			if not any then
+				return nil
+			end
+			local cx, cy, cz = (minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5
+			local hx, hy, hz = maxX - cx, maxY - cy, maxZ - cz
+			local r = math.sqrt(hx * hx + hy * hy + hz * hz)
+			return { x = cx, y = cy, z = cz, r = r }
+		end
+
 		-- the car the shooter is sitting in is usually not excluded from the
 		-- game's params (it excludes the character, not the interior), so a
 		-- shot fired from inside a car died on its own roof. Memoised: the
 		-- SeatPart walk is not cheap enough for every cast.
-		local ownVehicleCache, ownVehicleAt, ownVehicleSeated = nil, 0, false
+		local ownVehicleCache, ownVehicleAt = nil, 0
+		local ownVehicleParent, ownVehicleChar = nil, nil
 		local function ownVehicle()
 			local ch = LocalPlayer.Character
 			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
@@ -5105,22 +5195,26 @@ do
 					seat = sp
 				end
 			end
-			local seatedNow = seat ~= nil
-			if seatedNow ~= ownVehicleSeated then
-				-- entering/leaving a seat invalidates the cached car immediately;
-				-- a 0.5s stale nil here rejected the first seated shots
-				ownVehicleSeated = seatedNow
+			local parent = ch and ch.Parent or nil
+			if parent ~= ownVehicleParent or ch ~= ownVehicleChar or seat ~= hookSeatPart then
+				-- entering/leaving a seat or reparenting into a vehicle invalidates
+				-- the cache immediately; a stale nil rejected the first seated shot
+				ownVehicleParent = parent
+				ownVehicleChar = ch
 				ownVehicleAt = 0
 				ownVehicleCache = nil
+				hookState.vehBox = nil
 			end
-			hookSeated = seatedNow
 			hookSeatPart = seat
 			local now = os.clock()
-			if now - ownVehicleAt < 0.5 then
-				return ownVehicleCache
+			if now - ownVehicleAt >= 0.5 then
+				ownVehicleAt = now
+				ownVehicleCache = (ch and vehicleOf(ch, hum)) or nil
+				hookState.vehBox = ownVehicleCache and vehicleBoxOf(ownVehicleCache) or nil
 			end
-			ownVehicleAt = now
-			ownVehicleCache = ch and vehicleOf(ch, hum) or nil
+			-- seated also when a custom car only parents the character and sets
+			-- Humanoid.Sit without ever filling SeatPart
+			hookSeated = seat ~= nil or ownVehicleCache ~= nil
 			return ownVehicleCache
 		end
 		-- render calls this once a frame; the hook only reads hookOwnVehicle so it
@@ -5145,14 +5239,22 @@ do
 			local layers = {}
 			local last = nil
 			local depth = math.max(1, math.floor(CONFIG.SilentPierceDepth))
-			-- fall back to the seat's car when render has not resolved the own
-			-- vehicle yet (first frames after getting in)
-			if not myVehicle and hookSeated and hookSeatPart then
-				myVehicle = safeCall(hookSeatPart, "FindFirstAncestorOfClass", "Model")
-				if not myVehicle then
-					local p = hookSeatPart.Parent
+			-- fall back to the seat's car (or the character's parent model for a
+			-- custom car without SeatPart) when render has not resolved it yet
+			if not myVehicle and hookSeated then
+				if hookSeatPart then
+					myVehicle = safeCall(hookSeatPart, "FindFirstAncestorOfClass", "Model")
+					if not myVehicle then
+						local p = hookSeatPart.Parent
+						if p and p ~= Workspace then
+							myVehicle = p
+						end
+					end
+				else
+					local ch = LocalPlayer.Character
+					local p = ch and ch.Parent
 					if p and p ~= Workspace then
-						myVehicle = p
+						myVehicle = safeCall(p, "IsA", "Model") and p or safeCall(p, "FindFirstAncestorOfClass", "Model")
 					end
 				end
 			end
@@ -5896,4 +5998,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v81 loaded")
+print("[hsaim] v82 loaded")
