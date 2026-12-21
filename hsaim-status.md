@@ -2,16 +2,18 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-20 (`v82`: seated / in-vehicle silent-aim fix — pushed `ded9b68`, raw verified serving v82)
+Last reviewed: 2026-12-20 (`v83`: hook block wrapped in `installHooks()` so the main chunk stays under the 200-local Lua/Luau compile limit)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v82`** (print `[hsaim] v82 loaded` only).
-- **GitHub `main` raw serves: `v82`** (pushed `ded9b68`); local and remote match.
+- **Local `hsaim.lua` version: `v83`** (print `[hsaim] v83 loaded` only).
+- **GitHub `main` raw serves: `v83`** (split parts regenerated on push); local and remote match.
 - **Loadstring IS up to date with local code: YES**.
-- Loadstring now live (v82 is split in two ~91KB parts because executor HttpGet chokes near 200KB; concatenated before `loadstring`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=82") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=82"))()`
+- Loadstring now live (v83 is split in two ~91KB parts because executor HttpGet chokes near 200KB; concatenated before `loadstring`):
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=83") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=83"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
+
+> **Compile-limit note (v83):** an executor reported `out of local registers when trying to allocate indexWrapped: exceeded limit 200` at the hook block. The main chunk already had ~181 top-level locals; the `else` body of the hook `do` block added ~30 more locals in the same function. It is now wrapped in `local function installHooks() ... end; installHooks()` (lines ~4770 and ~5787), keeping the main chunk at ~183 locals. Any future top-level locals must stay well under 200 in the main chunk; hook-block additions belong inside `installHooks` or another inner function. Verified with `lupa` Lua 5.1/LuaJIT `loadstring` compile ok (before: `main function has more than 200 local variables` at the hook block).
 - **Update this block every time `hsaim.lua` changes or is pushed** (local version, raw version, up-to-date yes/no).
 
 > **Keep this file updated.** Every change to `hsaim.lua` (push or not) must update the "Done" list, the Good/Bad sections and the open backlog here, so the next session can pick up without re-reading the whole script.
@@ -21,6 +23,10 @@ Last reviewed: 2026-12-20 (`v82`: seated / in-vehicle silent-aim fix — pushed 
 ---
 
 ## Current task (open)
+
+**v83 (pushed, raw verified) — compile-time 200-local limit fixed.**
+
+Executor compile error on v82: `out of local registers when trying to allocate indexWrapped: exceeded limit 200` (at the hook block, `local indexWrapped = wrap(indexHook)`). Cause: the main chunk already had ~181 top-level locals and the hook do-block's `else` body added ~30 more in the same function. Fix: wrapped that body in `local function installHooks() ... end` and call `installHooks()` at its end (lines ~4770, ~5787); no behavior change. Verified compile with Lua 5.1/LuaJIT (same 200-local limit) and luaparser. v82 seated/vehicle work unchanged below.
 
 **v82 (pushed `ded9b68`; raw verified serving v82) — silent aim stops working when seated / in a vehicle: fixed.**
 

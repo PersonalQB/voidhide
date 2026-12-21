@@ -1,8 +1,3 @@
-		conn = UserInputService.InputChanged:Connect(function(changed)
-			if not main.Parent then
-				conn:Disconnect()
-				return
-			end
 			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
 				return
 			end
@@ -1763,6 +1758,10 @@ do
 	if not hasHook then
 		hookState.couldHook = false
 	else
+		-- Hook body lives in its own function: these ~30 locals would otherwise
+		-- stack onto the main chunk's ~181 top-level locals and trip the
+		-- Lua/Luau 200-local-per-function register limit at compile time.
+		local function installHooks()
 		local function wrap(fn)
 			if type(newcclosure) == "function" then
 				local ok, c = pcall(newcclosure, fn)
@@ -2776,6 +2775,7 @@ do
 				end)
 			end
 		end
+		installHooks()
 	end
 end
 
@@ -2994,4 +2994,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v82 loaded")
+print("[hsaim] v83 loaded")

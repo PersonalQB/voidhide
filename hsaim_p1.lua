@@ -3002,3 +3002,8 @@ local function buildMenu()
 		local startPos = main.Position
 		local conn
 		local stop
+		conn = UserInputService.InputChanged:Connect(function(changed)
+			if not main.Parent then
+				conn:Disconnect()
+				return
+			end
