@@ -546,6 +546,54 @@ function PROFILES.applySelected()
 	return PROFILES.applyName(PROFILES.selected)
 end
 
+-- Built-in rage config: everything the live v91 test proved the server lets
+-- through (wide silent bends, zero cone/jitter, no humanize) with the stealth
+-- knobs that still cost nothing kept on (range clamp, ray gate, no wallbang).
+-- It is a normal profile named "rage": seeded once, loadable from the config
+-- tab, and overwritten by any other profile load like any saved config.
+PROFILES.rageName = "rage"
+function PROFILES.rageMap()
+	return {
+		FOV = "400",
+		FOVMode = "Auto",
+		TargetMode = "Screen",
+		Smoothness = "30",
+		Snap = "true",
+		Prediction = "0.4",
+		TeamCheck = "false",
+		WallCheck = "false",
+		AimPart = "Head",
+		HeadChance = "100",
+		Sticky = "true",
+		SilentAim = "true",
+		SilentRayGate = "true",
+		SilentRayMaxOrigin = "12",
+		SilentPierceDepth = "6",
+		CarWallbang = "false",
+		SilentRangeClamp = "true",
+		SilentMaxAngle = "180",
+		SilentAccuracy = "100",
+		SilentJitter = "0",
+		SilentCone = "0",
+		Humanize = "false",
+		ReactMs = "0",
+		HeadRatio = "100",
+		AimStreamAlign = "false",
+		AirGate = "45",
+		AirLeadClamp = "4",
+		StealthV80 = "true",
+	}
+end
+
+function PROFILES.applyRage()
+	local name = PROFILES.rageName
+	if not PROFILES.data[name] then
+		PROFILES.data[name] = PROFILES.rageMap()
+		PROFILES.save()
+	end
+	return PROFILES.applyName(name)
+end
+
 PROFILES.load()
 getgenv().hsaim_profiles = PROFILES
 
@@ -3154,7 +3202,7 @@ local function buildMenu()
 	}, main)
 	make("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
+		Padding = UDim.new(0, 4),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, tabBar)
 
@@ -3165,12 +3213,12 @@ local function buildMenu()
 		local btn = make("TextButton", {
 			Name = "tab_" .. key,
 			LayoutOrder = #tabButtons + 1,
-			Size = UDim2.new(0, 54, 1, 0),
+			Size = UDim2.new(0, 45, 1, 0),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
 			Text = label,
 			TextColor3 = DIM,
-			TextSize = 12,
+			TextSize = 11,
 			Font = Enum.Font.Code,
 			AutoButtonColor = false,
 		}, tabBar)
@@ -3214,10 +3262,12 @@ local function buildMenu()
 	local aimTabBtn = addTab("aim", "aim")
 	local namesTabBtn = addTab("names", "names")
 	local invTabBtn = addTab("inv", "inv")
+	local rageTabBtn = addTab("rage", "rage")
 	local configTabBtn = addTab("config", "config")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
 	local invPage = addPage("inv")
+	local ragePage = addPage("rage")
 	local configPage = addPage("config")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
@@ -3227,6 +3277,9 @@ local function buildMenu()
 	end)
 	invTabBtn.MouseButton1Click:Connect(function()
 		selectTab("inv")
+	end)
+	rageTabBtn.MouseButton1Click:Connect(function()
+		selectTab("rage")
 	end)
 
 	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
@@ -3604,6 +3657,74 @@ local function buildMenu()
 		configRefresh()
 	end
 	addConfigTab()
+
+	-- rage tab: one-tap built-in "rage" profile, editable/overridable like any
+	-- other profile from the config tab
+	local function addRageTab()
+		local info = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "rage mode\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nstored as profile \"rage\": loading any other profile or config replaces these settings like any saved config.",
+			TextColor3 = DIM,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ragePage)
+		local loadBtn = make("TextButton", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, -4, 0, 36),
+			BackgroundColor3 = Color3.fromRGB(120, 44, 44),
+			BorderSizePixel = 0,
+			Text = "load rage config",
+			TextColor3 = TEXT,
+			TextSize = 14,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, ragePage)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, loadBtn)
+		local msg = make("TextLabel", {
+			LayoutOrder = 3,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ragePage)
+		local function refreshRageTab()
+			if PROFILES.data[PROFILES.rageName] then
+				info.Text = "rage mode - profile \"rage\" exists, tap to load it.\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nloading any other profile or config replaces these settings like any saved config."
+			else
+				info.Text = "rage mode - seeds profile \"rage\" with the built-in rage config and loads it.\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nloading any other profile or config replaces these settings like any saved config."
+			end
+		end
+		loadBtn.MouseButton1Click:Connect(function()
+			local okName, err = PROFILES.applyRage()
+			if okName then
+				applyProfileThenUi(true, okName)
+				msg.Text = "loaded profile: " .. okName .. " (settings saved)"
+				msg.TextColor3 = ACCENT
+				refreshRageTab()
+				if configRefresh then
+					pcall(configRefresh)
+				end
+			else
+				msg.Text = "rage load failed: " .. tostring(err)
+				msg.TextColor3 = Color3.fromRGB(230, 120, 100)
+			end
+		end)
+		rageTabBtn.MouseButton1Click:Connect(refreshRageTab)
+		refreshRageTab()
+	end
+	addRageTab()
 	selectTab("aim")
 
 	-- drag
@@ -6897,4 +7018,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v91 loaded")
+print("[hsaim] v92 loaded")

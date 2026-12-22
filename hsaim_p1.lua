@@ -546,6 +546,54 @@ function PROFILES.applySelected()
 	return PROFILES.applyName(PROFILES.selected)
 end
 
+-- Built-in rage config: everything the live v91 test proved the server lets
+-- through (wide silent bends, zero cone/jitter, no humanize) with the stealth
+-- knobs that still cost nothing kept on (range clamp, ray gate, no wallbang).
+-- It is a normal profile named "rage": seeded once, loadable from the config
+-- tab, and overwritten by any other profile load like any saved config.
+PROFILES.rageName = "rage"
+function PROFILES.rageMap()
+	return {
+		FOV = "400",
+		FOVMode = "Auto",
+		TargetMode = "Screen",
+		Smoothness = "30",
+		Snap = "true",
+		Prediction = "0.4",
+		TeamCheck = "false",
+		WallCheck = "false",
+		AimPart = "Head",
+		HeadChance = "100",
+		Sticky = "true",
+		SilentAim = "true",
+		SilentRayGate = "true",
+		SilentRayMaxOrigin = "12",
+		SilentPierceDepth = "6",
+		CarWallbang = "false",
+		SilentRangeClamp = "true",
+		SilentMaxAngle = "180",
+		SilentAccuracy = "100",
+		SilentJitter = "0",
+		SilentCone = "0",
+		Humanize = "false",
+		ReactMs = "0",
+		HeadRatio = "100",
+		AimStreamAlign = "false",
+		AirGate = "45",
+		AirLeadClamp = "4",
+		StealthV80 = "true",
+	}
+end
+
+function PROFILES.applyRage()
+	local name = PROFILES.rageName
+	if not PROFILES.data[name] then
+		PROFILES.data[name] = PROFILES.rageMap()
+		PROFILES.save()
+	end
+	return PROFILES.applyName(name)
+end
+
 PROFILES.load()
 getgenv().hsaim_profiles = PROFILES
 
@@ -3154,7 +3202,7 @@ local function buildMenu()
 	}, main)
 	make("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
+		Padding = UDim.new(0, 4),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, tabBar)
 
@@ -3165,12 +3213,12 @@ local function buildMenu()
 		local btn = make("TextButton", {
 			Name = "tab_" .. key,
 			LayoutOrder = #tabButtons + 1,
-			Size = UDim2.new(0, 54, 1, 0),
+			Size = UDim2.new(0, 45, 1, 0),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
 			Text = label,
 			TextColor3 = DIM,
-			TextSize = 12,
+			TextSize = 11,
 			Font = Enum.Font.Code,
 			AutoButtonColor = false,
 		}, tabBar)
@@ -3214,10 +3262,12 @@ local function buildMenu()
 	local aimTabBtn = addTab("aim", "aim")
 	local namesTabBtn = addTab("names", "names")
 	local invTabBtn = addTab("inv", "inv")
+	local rageTabBtn = addTab("rage", "rage")
 	local configTabBtn = addTab("config", "config")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
 	local invPage = addPage("inv")
+	local ragePage = addPage("rage")
 	local configPage = addPage("config")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
@@ -3227,6 +3277,9 @@ local function buildMenu()
 	end)
 	invTabBtn.MouseButton1Click:Connect(function()
 		selectTab("inv")
+	end)
+	rageTabBtn.MouseButton1Click:Connect(function()
+		selectTab("rage")
 	end)
 
 	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
@@ -3498,3 +3551,22 @@ local function buildMenu()
 					TextSize = 11,
 					Font = Enum.Font.Code,
 					TextXAlignment = Enum.TextXAlignment.Left,
+				}, profList)
+				empty.Name = "empty"
+				return
+			end
+			for i, name in ipairs(names) do
+				local on = (name == PROFILES.selected)
+				local btn = make("TextButton", {
+					LayoutOrder = i,
+					Size = UDim2.new(1, 0, 0, 28),
+					BackgroundColor3 = on and ACCENT or ROWBG,
+					BorderSizePixel = 0,
+					Text = (on and "* " or "  ") .. name,
+					TextColor3 = on and Color3.fromRGB(10, 10, 12) or TEXT,
+					TextSize = 12,
+					Font = Enum.Font.Code,
+					AutoButtonColor = false,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, profList)
+				make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
