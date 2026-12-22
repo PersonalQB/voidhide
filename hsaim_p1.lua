@@ -1214,6 +1214,7 @@ local seatedDiag = {
 	fires = 0,
 	rewrites = 0,
 	camGate = 0, -- seated shots the game dir gated but the camera was on target
+	probes = 0, -- own-vehicle physics rays (wheel/suspension) left untouched
 	reason = "none",
 	detail = "none",
 	ray = "none", -- last seated ray: origin and length
@@ -3134,3 +3135,43 @@ local function buildMenu()
 	end
 
 	title.InputBegan:Connect(beginDrag)
+	titleLabel.InputBegan:Connect(beginDrag)
+
+	-- rows
+	local function addAimMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Aim Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.AimMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
+			btn.Text = CONFIG.AimMode
+			if CONFIG.AimMode == "Hold" then
+				toggled = false
+				aiming = false
+			end
+			scheduleSave()
+		end)
+	end
+
+	local function addFovMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)

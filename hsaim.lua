@@ -1214,6 +1214,7 @@ local seatedDiag = {
 	fires = 0,
 	rewrites = 0,
 	camGate = 0, -- seated shots the game dir gated but the camera was on target
+	probes = 0, -- own-vehicle physics rays (wheel/suspension) left untouched
 	reason = "none",
 	detail = "none",
 	ray = "none", -- last seated ray: origin and length
@@ -4668,7 +4669,7 @@ local function collectDump()
 	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact), " airGate=", tostring(CONFIG.AirGate))
 	add("jump: air=", tostring(streamState.air), " myAir=", tostring(streamState.myAir), " targetAir=", tostring(streamState.targetAir), " airGate=", tostring(CONFIG.AirGate), " airLeadClamp=", tostring(CONFIG.AirLeadClamp), " curveDeg=", string.format("%.1f", streamState.curveDeg or 0))
 	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
-	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
+	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " probes=", tostring(seatedDiag.probes), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
@@ -5107,6 +5108,75 @@ do
 			return target
 		end
 
+		-- Vehicle physics casts (wheel/suspension ground probes) must never be
+		-- redirected: feeding the car's own probe a player or target point makes
+		-- the wheels lose ground contact and clip through the map. Two signals:
+		-- car scripts exclude their own vehicle model/parts from their casts
+		-- (shot rays only exclude the character), and probes start low inside
+		-- the hull (below the seat), where no camera/muzzle shot can originate.
+		local function originInsideOwnVehicle(origin)
+			local box = hookState.vehBox
+			if not box then
+				return false
+			end
+			local dx, dy, dz = origin.X - box.x, origin.Y - box.y, origin.Z - box.z
+			local rr = box.r + 2
+			return dx * dx + dy * dy + dz * dz <= rr * rr
+		end
+
+		local function ownVehicleProbeOrigin(origin, dir)
+			if not hookSeated or not originInsideOwnVehicle(origin) then
+				return false
+			end
+			local seat = hookSeatPart
+			if seat then
+				local okY, seatY = pcall(function()
+					return seat.Position.Y
+				end)
+				if okY and typeof(seatY) == "number" and origin.Y < seatY - 0.75 then
+					return true
+				end
+			end
+			local box = hookState.vehBox
+			local uy = 0
+			if typeof(dir) == "Vector3" and dir.Magnitude > 0.001 then
+				uy = dir.Unit.Y
+			end
+			if box and origin.Y < box.y - box.r * 0.2 and math.abs(uy) > 0.35 then
+				return true
+			end
+			return false
+		end
+
+		local function paramsExcludeOwnVehicle(params)
+			if not hookSeated or not params then
+				return false
+			end
+			local veh = hookOwnVehicle
+			if not veh then
+				return false
+			end
+			local ok, list = pcall(function()
+				return params.FilterDescendantsInstances
+			end)
+			if not ok or type(list) ~= "table" then
+				return false
+			end
+			local ownChar = LocalPlayer.Character
+			for _, inst in ipairs(list) do
+				if typeof(inst) == "Instance" and inst ~= ownChar then
+					if inst == veh then
+						return true
+					end
+					if not (ownChar and safeCall(inst, "IsDescendantOf", ownChar))
+						and safeCall(inst, "IsDescendantOf", veh) then
+						return true
+					end
+				end
+			end
+			return false
+		end
+
 		-- Hoodside raycasts ~25k times per session for stairs/movement, all
 		-- pointing near-straight down from the feet. Redirecting those makes
 		-- the player climb invisible walls, so only shot-shaped rays are hit.
@@ -5170,6 +5240,13 @@ do
 		end
 
 		local function looksLikeShot(origin, dir)
+			if ownVehicleProbeOrigin(origin, dir) then
+				if hookSeated then
+					seatedDiag.probes = seatedDiag.probes + 1
+					seatedDiag.reason = "probe"
+				end
+				return false
+			end
 			if not CONFIG.SilentRayGate then
 				return true
 			end
@@ -5824,7 +5901,12 @@ do
 						seatedDiag.rays = seatedDiag.rays + 1
 						seatedDiag.ray = string.format("%.1f,%.1f,%.1f L%.0f", origin.X, origin.Y, origin.Z, dir.Magnitude)
 					end
-					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
+					local probeParams = paramsExcludeOwnVehicle(params)
+					if probeParams then
+						seatedDiag.probes = seatedDiag.probes + 1
+						seatedDiag.reason = "probe"
+					end
+					if not probeParams and typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and looksLikeShot(origin, dir) then
 						if hookSeated then
 							seatedDiag.shots = seatedDiag.shots + 1
 						end
@@ -6214,4 +6296,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v86 loaded")
+print("[hsaim] v87 loaded")
