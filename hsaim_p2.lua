@@ -1,3 +1,8 @@
+				}, profList)
+				empty.Name = "empty"
+				return
+			end
+			for i, name in ipairs(names) do
 				local on = (name == PROFILES.selected)
 				local btn = make("TextButton", {
 					LayoutOrder = i,
@@ -26,7 +31,7 @@
 			end
 		end
 
-		profileButton("save current as new", 6, Color3.fromRGB(36, 84, 56), function()
+		profileButton("save current as new", 9, Color3.fromRGB(36, 84, 56), function()
 			local created, err = PROFILES.create(nameBox.Text)
 			if created then
 				nameBox.Text = ""
@@ -36,7 +41,7 @@
 			end
 			configRefresh()
 		end)
-		profileButton("apply selected to current settings", 7, Color3.fromRGB(44, 62, 96), function()
+		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
 			local okName, err = PROFILES.applySelected()
 			if okName then
 				applyProfileThenUi(true, okName)
@@ -46,7 +51,7 @@
 				configRefresh()
 			end
 		end)
-		profileButton("override selected with current settings", 8, Color3.fromRGB(96, 74, 36), function()
+		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
 			local okName, err = PROFILES.override()
 			if okName then
 				profileMsg("overwrote profile: " .. okName .. " with current settings")
@@ -55,13 +60,40 @@
 			end
 			configRefresh()
 		end)
-		profileButton("delete selected profile", 9, Color3.fromRGB(104, 42, 42), function()
+		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
 			local okName, err = PROFILES.remove()
 			if okName then
 				profileMsg("deleted profile: " .. okName)
 			else
 				profileMsg("not deleted: " .. tostring(err), DIM)
 			end
+			configRefresh()
+		end)
+		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
+			local raw = type(importBox.Text) == "string" and importBox.Text or ""
+			raw = raw:gsub("^%s+", "")
+			if not raw:match("^hsaim_config v2") then
+				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
+				return
+			end
+			local map = parseConfig(raw)
+			local count = 0
+			for _ in pairs(map) do
+				count = count + 1
+			end
+			if count == 0 then
+				profileMsg("import failed: no key=value lines found", DIM)
+				return
+			end
+			local ok, err = PROFILES.applyMap(map)
+			if not ok then
+				profileMsg("import failed: " .. tostring(err), DIM)
+				configRefresh()
+				return
+			end
+			applyProfileThenUi(true, count)
+			importBox.Text = ""
+			profileMsg("imported config: " .. count .. " keys applied and saved")
 			configRefresh()
 		end)
 
@@ -3365,4 +3397,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v90 loaded")
+print("[hsaim] v91 loaded")

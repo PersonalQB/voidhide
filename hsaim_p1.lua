@@ -1,7 +1,7 @@
 -- hsaim.lua
 -- hoodside aim assist + esp + local-only name spoofer :: executor localscript
 -- hold RMB to aim at the nearest visible player inside the fov ring
--- RSHIFT menu (aim / names / inv tabs), END unload
+-- RSHIFT menu (aim / names / inv / config tabs), END unload
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -3278,7 +3278,7 @@ local function buildMenu()
 			Size = UDim2.new(1, -4, 0, 30),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
-			Text = "copy config",
+			Text = "export config",
 			TextColor3 = TEXT,
 			TextSize = 13,
 			Font = Enum.Font.Code,
@@ -3298,6 +3298,35 @@ local function buildMenu()
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Top,
 		}, configPage)
+		-- import target: paste an exported hsaim_config v2 block and apply it
+		local importHdr = make("TextLabel", {
+			LayoutOrder = 4,
+			Size = UDim2.new(1, -4, 0, 20),
+			BackgroundTransparency = 1,
+			Text = "import config",
+			TextColor3 = ACCENT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, configPage)
+		local importBox = make("TextBox", {
+			LayoutOrder = 5,
+			Size = UDim2.new(1, -4, 0, 84),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = "paste exported config here (hsaim_config v2...)",
+			PlaceholderColor3 = DIM,
+			ClearTextOnFocus = false,
+			MultiLine = true,
+			TextColor3 = TEXT,
+			TextSize = 10,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, configPage)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, importBox)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, importBox)
 
 		local function configText()
 			local keys = {}
@@ -3323,7 +3352,7 @@ local function buildMenu()
 			local _, newlines = txt:gsub("\n", "\n")
 			preview.Text = txt
 			status.Text = string.format(
-				"current config  %d keys  (hsaim_config v2, same format as hsaim_config.txt)\ncopy it, then paste over the file to restore these settings",
+				"current config  %d keys  (hsaim_config v2, same format as hsaim_config.txt)\nexport copies it; paste an export into the box below to import",
 				newlines + 1
 			)
 			if profileRefresh then
@@ -3353,13 +3382,13 @@ local function buildMenu()
 			copyBtn.Text = res
 			task.delay(1.2, function()
 				if copyBtn and copyBtn.Parent then
-					copyBtn.Text = "copy config"
+					copyBtn.Text = "export config"
 				end
 			end)
 		end)
 		-- named config profiles: create from current settings, load, override, delete
 		local profHdr = make("TextLabel", {
-			LayoutOrder = 4,
+			LayoutOrder = 7,
 			Size = UDim2.new(1, -4, 0, 20),
 			BackgroundTransparency = 1,
 			Text = "config profiles",
@@ -3369,7 +3398,7 @@ local function buildMenu()
 			TextXAlignment = Enum.TextXAlignment.Left,
 		}, configPage)
 		local nameBox = make("TextBox", {
-			LayoutOrder = 5,
+			LayoutOrder = 8,
 			Size = UDim2.new(1, -4, 0, 30),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
@@ -3405,7 +3434,7 @@ local function buildMenu()
 		end
 
 		local profSummary = make("TextLabel", {
-			LayoutOrder = 10,
+			LayoutOrder = 13,
 			Size = UDim2.new(1, -4, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
@@ -3418,7 +3447,7 @@ local function buildMenu()
 			TextYAlignment = Enum.TextYAlignment.Top,
 		}, configPage)
 		local profMsg = make("TextLabel", {
-			LayoutOrder = 11,
+			LayoutOrder = 14,
 			Size = UDim2.new(1, -4, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
@@ -3431,7 +3460,7 @@ local function buildMenu()
 			TextYAlignment = Enum.TextYAlignment.Top,
 		}, configPage)
 		local profList = make("Frame", {
-			LayoutOrder = 12,
+			LayoutOrder = 15,
 			Size = UDim2.new(1, -4, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
@@ -3469,8 +3498,3 @@ local function buildMenu()
 					TextSize = 11,
 					Font = Enum.Font.Code,
 					TextXAlignment = Enum.TextXAlignment.Left,
-				}, profList)
-				empty.Name = "empty"
-				return
-			end
-			for i, name in ipairs(names) do
