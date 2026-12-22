@@ -1,3 +1,190 @@
+				local on = (name == PROFILES.selected)
+				local btn = make("TextButton", {
+					LayoutOrder = i,
+					Size = UDim2.new(1, 0, 0, 28),
+					BackgroundColor3 = on and ACCENT or ROWBG,
+					BorderSizePixel = 0,
+					Text = (on and "* " or "  ") .. name,
+					TextColor3 = on and Color3.fromRGB(10, 10, 12) or TEXT,
+					TextSize = 12,
+					Font = Enum.Font.Code,
+					AutoButtonColor = false,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, profList)
+				make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+				btn.MouseButton1Click:Connect(function()
+					local okName, err = PROFILES.applyName(name)
+					if okName then
+						applyProfileThenUi(true, okName)
+						profileMsg("loaded profile: " .. okName)
+					else
+						profileMsg("load failed: " .. tostring(err), DIM)
+						configRefresh()
+					end
+				end)
+			end
+		end
+
+		profileButton("save current as new", 6, Color3.fromRGB(36, 84, 56), function()
+			local created, err = PROFILES.create(nameBox.Text)
+			if created then
+				nameBox.Text = ""
+				profileMsg("saved current settings into: " .. created)
+			else
+				profileMsg("not saved: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("apply selected to current settings", 7, Color3.fromRGB(44, 62, 96), function()
+			local okName, err = PROFILES.applySelected()
+			if okName then
+				applyProfileThenUi(true, okName)
+				profileMsg("loaded profile: " .. okName)
+			else
+				profileMsg("not loaded: " .. tostring(err), DIM)
+				configRefresh()
+			end
+		end)
+		profileButton("override selected with current settings", 8, Color3.fromRGB(96, 74, 36), function()
+			local okName, err = PROFILES.override()
+			if okName then
+				profileMsg("overwrote profile: " .. okName .. " with current settings")
+			else
+				profileMsg("not overwritten: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("delete selected profile", 9, Color3.fromRGB(104, 42, 42), function()
+			local okName, err = PROFILES.remove()
+			if okName then
+				profileMsg("deleted profile: " .. okName)
+			else
+				profileMsg("not deleted: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+
+		configTabBtn.MouseButton1Click:Connect(function()
+			configRefresh()
+			selectTab("config")
+		end)
+		configRefresh()
+	end
+	addConfigTab()
+	selectTab("aim")
+
+	-- drag
+	local function beginDrag(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local start = realMouseLocation()
+		local startPos = main.Position
+		local conn
+		local stop
+		conn = UserInputService.InputChanged:Connect(function(changed)
+			if not main.Parent then
+				conn:Disconnect()
+				return
+			end
+			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+				return
+			end
+			local delta = realMouseLocation() - start
+			local vp = Workspace.CurrentCamera.ViewportSize
+			local x = math.clamp(startPos.X.Offset + delta.X, -main.AbsoluteSize.X + 60, vp.X - 60)
+			local y = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 30)
+			main.Position = UDim2.new(0, x, 0, y)
+		end)
+		stop = UserInputService.InputEnded:Connect(function(changed)
+			if changed.UserInputType == Enum.UserInputType.MouseButton1 then
+				conn:Disconnect()
+				stop:Disconnect()
+			end
+		end)
+	end
+
+	title.InputBegan:Connect(beginDrag)
+	titleLabel.InputBegan:Connect(beginDrag)
+
+	-- rows
+	local function addAimMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "Aim Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.AimMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
+			btn.Text = CONFIG.AimMode
+			if CONFIG.AimMode == "Hold" then
+				toggled = false
+				aiming = false
+			end
+			scheduleSave()
+		end)
+		refreshControls[#refreshControls + 1] = function()
+			btn.Text = CONFIG.AimMode
+		end
+	end
+
+	local function addFovMode()
+		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "FOV Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.FOVMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			if CONFIG.FOVMode == "Auto" then
+				CONFIG.FOVMode = "Cursor"
+			elseif CONFIG.FOVMode == "Cursor" then
+				CONFIG.FOVMode = "Center"
+			else
+				CONFIG.FOVMode = "Auto"
+			end
+			btn.Text = CONFIG.FOVMode
+			scheduleSave()
+		end)
+		refreshControls[#refreshControls + 1] = function()
+			btn.Text = CONFIG.FOVMode
+		end
 	end
 
 	local function addTargetMode()
@@ -35,6 +222,9 @@
 			btn.Text = CONFIG.TargetMode
 			scheduleSave()
 		end)
+		refreshControls[#refreshControls + 1] = function()
+			btn.Text = CONFIG.TargetMode
+		end
 	end
 
 	local function addAimPart()
@@ -73,6 +263,9 @@
 			headStreak = 0
 			scheduleSave()
 		end)
+		refreshControls[#refreshControls + 1] = function()
+			btn.Text = CONFIG.AimPart
+		end
 	end
 
 	local function addToggle(name, key, onChange)
@@ -116,6 +309,7 @@
 			end
 		end)
 		paint()
+		refreshControls[#refreshControls + 1] = paint
 	end
 
 	local function addBind(name, key)
@@ -154,6 +348,7 @@
 			btn.TextColor3 = ACCENT
 		end)
 		paint()
+		refreshControls[#refreshControls + 1] = paint
 	end
 
 	local function addSlider(name, min, max, step, key, fmt)
@@ -208,12 +403,16 @@
 			ZIndex = 5,
 		}, row)
 
-		local function apply(v)
-			CONFIG[key] = v
+		local function refresh(v)
 			value.Text = fmt(v)
-			local a = (v - min) / (max - min)
+			local a = math.clamp((v - min) / (max - min), 0, 1)
 			fill.Size = UDim2.new(a, 0, 1, 0)
 			knob.Position = UDim2.new(a, 0, 0.5, 0)
+		end
+
+		local function apply(v)
+			CONFIG[key] = v
+			refresh(v)
 			scheduleSave()
 		end
 
@@ -255,6 +454,9 @@
 		end))
 
 		apply(CONFIG[key])
+		refreshControls[#refreshControls + 1] = function()
+			refresh(CONFIG[key])
+		end
 	end
 
 	table.insert(menuConns, UserInputService.InputBegan:Connect(function(input, processed)
@@ -3163,4 +3365,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v89 loaded")
+print("[hsaim] v90 loaded")

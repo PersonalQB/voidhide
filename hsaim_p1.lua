@@ -345,6 +345,211 @@ if CONFIG.StealthV80 ~= true then
 end
 
 ---------------------------------------------------------------------------
+-- config profiles: named snapshots of CONFIG in hsaim_profiles.txt
+-- line format: "hsaim_profiles v1", "selected:<name>", then per profile
+-- "profile:<name>" followed by "key=encodedValue" lines.
+---------------------------------------------------------------------------
+local PROFILES = {}
+PROFILES.file = "hsaim_profiles.txt"
+PROFILES.data = {}
+PROFILES.selected = nil
+
+function PROFILES.sanitize(name)
+	if type(name) ~= "string" then
+		return nil
+	end
+	name = name:match("^%s*(.-)%s*$") or ""
+	if name == "" or #name > 32 or name:find("[%c]") then
+		return nil
+	end
+	return name
+end
+
+function PROFILES.sortedNames()
+	local names = {}
+	for n in pairs(PROFILES.data) do
+		names[#names + 1] = n
+	end
+	table.sort(names)
+	return names
+end
+
+function PROFILES.load()
+	if fsOK then
+		pcall(function()
+			if type(isfile) == "function" and not isfile(PROFILES.file) then
+				return
+			end
+			local raw = readfile(PROFILES.file)
+			if type(raw) ~= "string" or not raw:match("^hsaim_profiles v1") then
+				return
+			end
+			local current = nil
+			local selected = nil
+			local data = {}
+			for line in string.gmatch(raw, "[^\r\n]+") do
+				if line:match("^hsaim_profiles v1") then -- header
+				elseif line:sub(1, 8) == "profile:" then
+					current = line:sub(9)
+					if current ~= "" then
+						data[current] = data[current] or {}
+					end
+				elseif line:sub(1, 9) == "selected:" then
+					selected = line:sub(10)
+				elseif current then
+					local k, v = line:match("^([%w_]+)=(.*)$")
+					if k then
+						data[current][k] = v
+					end
+				end
+			end
+			if selected == "" then
+				selected = nil
+			end
+			if selected and not data[selected] then
+				selected = nil
+			end
+			PROFILES.data = data
+			PROFILES.selected = selected
+		end)
+	end
+	local mem = getgenv().hsaim_profiles_mem
+	if type(mem) == "table" and type(mem.profiles) == "table" then
+		PROFILES.data = mem.profiles
+		PROFILES.selected = type(mem.selected) == "string" and mem.selected or nil
+		if PROFILES.selected and not PROFILES.data[PROFILES.selected] then
+			PROFILES.selected = nil
+		end
+	end
+end
+
+function PROFILES.save()
+	local lines = { "hsaim_profiles v1", "selected:" .. (PROFILES.selected or "") }
+	for _, name in ipairs(PROFILES.sortedNames()) do
+		lines[#lines + 1] = "profile:" .. name
+		local snap = PROFILES.data[name]
+		local keys = {}
+		for k in pairs(snap) do
+			keys[#keys + 1] = k
+		end
+		table.sort(keys)
+		for _, k in ipairs(keys) do
+			local v = snap[k]
+			if type(v) == "string" and not v:find("[%c]") then
+				lines[#lines + 1] = k .. "=" .. v
+			end
+		end
+	end
+	getgenv().hsaim_profiles_mem = { profiles = PROFILES.data, selected = PROFILES.selected }
+	if fsOK then
+		local body = table.concat(lines, "\n")
+		pcall(function()
+			writefile(PROFILES.file, body)
+		end)
+	end
+end
+
+function PROFILES.snapshot()
+	local enc = {}
+	for key, v in pairs(CONFIG) do
+		local ok, e = pcall(encodeValue, v)
+		if ok and type(e) == "string" and not e:find("[%c]") then
+			enc[key] = e
+		end
+	end
+	return enc
+end
+
+function PROFILES.applyMap(map)
+	if type(map) ~= "table" then
+		return false, "empty"
+	end
+	if not applyConfig(map) then
+		return false, "nothing applied"
+	end
+	if CONFIG.AimMode ~= "Hold" and CONFIG.AimMode ~= "Toggle" then
+		CONFIG.AimMode = "Hold"
+	end
+	if CONFIG.FOVMode ~= "Auto" and CONFIG.FOVMode ~= "Cursor" and CONFIG.FOVMode ~= "Center" then
+		CONFIG.FOVMode = "Auto"
+	end
+	if CONFIG.TargetMode ~= "Screen" and CONFIG.TargetMode ~= "Distance" and CONFIG.TargetMode ~= "Health" then
+		CONFIG.TargetMode = "Screen"
+	end
+	if CONFIG.AimPart ~= "Head" and CONFIG.AimPart ~= "Body" and CONFIG.AimPart ~= "Random" then
+		CONFIG.AimPart = "Head"
+	end
+	saveConfig()
+	return true
+end
+
+function PROFILES.create(name)
+	name = PROFILES.sanitize(name)
+	if not name then
+		return nil, "name required (max 32 chars, no control chars)"
+	end
+	if PROFILES.data[name] then
+		PROFILES.selected = name
+		PROFILES.save()
+		return nil, "profile already exists - use override"
+	end
+	PROFILES.data[name] = PROFILES.snapshot()
+	PROFILES.selected = name
+	PROFILES.save()
+	return name
+end
+
+function PROFILES.override()
+	local name = PROFILES.selected
+	if not name or not PROFILES.data[name] then
+		return nil, "no profile selected"
+	end
+	PROFILES.data[name] = PROFILES.snapshot()
+	PROFILES.save()
+	return name
+end
+
+function PROFILES.remove()
+	local name = PROFILES.selected
+	if not name or not PROFILES.data[name] then
+		return nil, "no profile selected"
+	end
+	PROFILES.data[name] = nil
+	PROFILES.selected = nil
+	PROFILES.save()
+	return name
+end
+
+function PROFILES.select(name)
+	if not name or not PROFILES.data[name] then
+		return nil, "no such profile"
+	end
+	PROFILES.selected = name
+	PROFILES.save()
+	return name
+end
+
+function PROFILES.applyName(name)
+	if not name or not PROFILES.data[name] then
+		return nil, "no profile selected"
+	end
+	PROFILES.selected = name
+	PROFILES.save()
+	local ok, err = PROFILES.applyMap(PROFILES.data[name])
+	if not ok then
+		return nil, err
+	end
+	return name
+end
+
+function PROFILES.applySelected()
+	return PROFILES.applyName(PROFILES.selected)
+end
+
+PROFILES.load()
+getgenv().hsaim_profiles = PROFILES
+
+---------------------------------------------------------------------------
 -- draw layer: gui only, works without the Drawing library
 ---------------------------------------------------------------------------
 local drawGui
@@ -3025,7 +3230,35 @@ local function buildMenu()
 	end)
 
 	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
-	-- saver writes, plus one clipboard button. Pure UI: no hooks, no remotes.
+	-- saver writes, clipboard button, and named config profiles.
+	local refreshControls = {}
+	local configRefresh = nil
+	local profileRefresh = nil
+	local function applyProfileThenUi(ok, res)
+		if not ok then
+			return false, res
+		end
+		-- same side effects the individual controls run on change
+		if CONFIG.AimMode == "Hold" then
+			toggled = false
+			aiming = false
+		end
+		headStreak = 0
+		bindPending = nil
+		if not CONFIG.DebugShots then
+			clearShotDebug()
+			pendingShot = nil
+			shotCandidates = {}
+			shotQueue = {}
+		end
+		for _, fn in ipairs(refreshControls) do
+			pcall(fn)
+		end
+		if configRefresh then
+			pcall(configRefresh)
+		end
+		return true, res
+	end
 	local function addConfigTab()
 		local status = make("TextLabel", {
 			LayoutOrder = 1,
@@ -3085,7 +3318,7 @@ local function buildMenu()
 			return table.concat(lines, "\n")
 		end
 
-		local function configRefresh()
+		configRefresh = function()
 			local txt = configText()
 			local _, newlines = txt:gsub("\n", "\n")
 			preview.Text = txt
@@ -3093,6 +3326,9 @@ local function buildMenu()
 				"current config  %d keys  (hsaim_config v2, same format as hsaim_config.txt)\ncopy it, then paste over the file to restore these settings",
 				newlines + 1
 			)
+			if profileRefresh then
+				profileRefresh()
+			end
 		end
 
 		copyBtn.MouseButton1Click:Connect(function()
@@ -3121,117 +3357,120 @@ local function buildMenu()
 				end
 			end)
 		end)
-		configTabBtn.MouseButton1Click:Connect(function()
-			configRefresh()
-			selectTab("config")
-		end)
-		configRefresh()
-	end
-	addConfigTab()
-	selectTab("aim")
+		-- named config profiles: create from current settings, load, override, delete
+		local profHdr = make("TextLabel", {
+			LayoutOrder = 4,
+			Size = UDim2.new(1, -4, 0, 20),
+			BackgroundTransparency = 1,
+			Text = "config profiles",
+			TextColor3 = ACCENT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, configPage)
+		local nameBox = make("TextBox", {
+			LayoutOrder = 5,
+			Size = UDim2.new(1, -4, 0, 30),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = "profile name (e.g. car, foot, shotgun)",
+			PlaceholderColor3 = DIM,
+			ClearTextOnFocus = false,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, configPage)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, nameBox)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, nameBox)
 
-	-- drag
-	local function beginDrag(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
-			return
+		local function profileButton(label, order, bg, onClick)
+			local b = make("TextButton", {
+				LayoutOrder = order,
+				Size = UDim2.new(1, -4, 0, 30),
+				BackgroundColor3 = bg,
+				BorderSizePixel = 0,
+				Text = label,
+				TextColor3 = TEXT,
+				TextSize = 13,
+				Font = Enum.Font.Code,
+				AutoButtonColor = false,
+			}, configPage)
+			make("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
+			b.MouseButton1Click:Connect(function()
+				onClick(b)
+			end)
+			return b
 		end
-		local start = realMouseLocation()
-		local startPos = main.Position
-		local conn
-		local stop
-		conn = UserInputService.InputChanged:Connect(function(changed)
-			if not main.Parent then
-				conn:Disconnect()
+
+		local profSummary = make("TextLabel", {
+			LayoutOrder = 10,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = DIM,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, configPage)
+		local profMsg = make("TextLabel", {
+			LayoutOrder = 11,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, configPage)
+		local profList = make("Frame", {
+			LayoutOrder = 12,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+		}, configPage)
+		make("UIListLayout", {
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, profList)
+
+		local function profileMsg(text, color)
+			profMsg.Text = text or ""
+			profMsg.TextColor3 = color or ACCENT
+		end
+
+		profileRefresh = function()
+			for _, child in ipairs(profList:GetChildren()) do
+				if child:IsA("TextButton") or child.Name == "empty" then
+					child:Destroy()
+				end
+			end
+			local names = PROFILES.sortedNames()
+			profSummary.Text = string.format(
+				"selected: %s   profiles: %d\nstore: %s (+ session memory)\ntap a profile to load and select it",
+				PROFILES.selected or "none",
+				#names,
+				PROFILES.file
+			)
+			if #names == 0 then
+				local empty = make("TextLabel", {
+					LayoutOrder = 1,
+					Size = UDim2.new(1, 0, 0, 20),
+					BackgroundTransparency = 1,
+					Text = "no profiles yet - type a name and save",
+					TextColor3 = DIM,
+					TextSize = 11,
+					Font = Enum.Font.Code,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, profList)
+				empty.Name = "empty"
 				return
 			end
-			if changed.UserInputType ~= Enum.UserInputType.MouseMovement then
-				return
-			end
-			local delta = realMouseLocation() - start
-			local vp = Workspace.CurrentCamera.ViewportSize
-			local x = math.clamp(startPos.X.Offset + delta.X, -main.AbsoluteSize.X + 60, vp.X - 60)
-			local y = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - 30)
-			main.Position = UDim2.new(0, x, 0, y)
-		end)
-		stop = UserInputService.InputEnded:Connect(function(changed)
-			if changed.UserInputType == Enum.UserInputType.MouseButton1 then
-				conn:Disconnect()
-				stop:Disconnect()
-			end
-		end)
-	end
-
-	title.InputBegan:Connect(beginDrag)
-	titleLabel.InputBegan:Connect(beginDrag)
-
-	-- rows
-	local function addAimMode()
-		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
-		make("TextLabel", {
-			Size = UDim2.new(1, -90, 1, 0),
-			Position = UDim2.new(0, 4, 0, 0),
-			BackgroundTransparency = 1,
-			Text = "Aim Mode",
-			TextColor3 = TEXT,
-			TextSize = 13,
-			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, row)
-		local btn = make("TextButton", {
-			Size = UDim2.new(0, 74, 0, 22),
-			Position = UDim2.new(1, -78, 0.5, -11),
-			BackgroundColor3 = ROWBG,
-			BorderSizePixel = 0,
-			Text = CONFIG.AimMode,
-			TextColor3 = TEXT,
-			TextSize = 12,
-			Font = Enum.Font.Code,
-			AutoButtonColor = false,
-		}, row)
-		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
-		btn.MouseButton1Click:Connect(function()
-			CONFIG.AimMode = CONFIG.AimMode == "Hold" and "Toggle" or "Hold"
-			btn.Text = CONFIG.AimMode
-			if CONFIG.AimMode == "Hold" then
-				toggled = false
-				aiming = false
-			end
-			scheduleSave()
-		end)
-	end
-
-	local function addFovMode()
-		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
-		make("TextLabel", {
-			Size = UDim2.new(1, -90, 1, 0),
-			Position = UDim2.new(0, 4, 0, 0),
-			BackgroundTransparency = 1,
-			Text = "FOV Mode",
-			TextColor3 = TEXT,
-			TextSize = 13,
-			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, row)
-		local btn = make("TextButton", {
-			Size = UDim2.new(0, 74, 0, 22),
-			Position = UDim2.new(1, -78, 0.5, -11),
-			BackgroundColor3 = ROWBG,
-			BorderSizePixel = 0,
-			Text = CONFIG.FOVMode,
-			TextColor3 = TEXT,
-			TextSize = 12,
-			Font = Enum.Font.Code,
-			AutoButtonColor = false,
-		}, row)
-		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
-		btn.MouseButton1Click:Connect(function()
-			if CONFIG.FOVMode == "Auto" then
-				CONFIG.FOVMode = "Cursor"
-			elseif CONFIG.FOVMode == "Cursor" then
-				CONFIG.FOVMode = "Center"
-			else
-				CONFIG.FOVMode = "Auto"
-			end
-			btn.Text = CONFIG.FOVMode
-			scheduleSave()
-		end)
+			for i, name in ipairs(names) do
