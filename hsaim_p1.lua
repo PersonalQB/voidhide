@@ -752,7 +752,7 @@ local internalRef = false
 -- and the hook must see this local, not a global shadow
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
-local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil }
+local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil }
 
 local function realMouseLocation()
 	internalRef = true
@@ -2652,6 +2652,32 @@ local function render(dt)
 			silentVehicle = vehicleOf(char, hum)
 		end
 	end
+	-- Cache the target car's non-character parts for the hook's bulk pierce
+	-- (Car Wallbang). Layer-by-layer only opens SilentPierceDepth parts, so
+	-- multi-part shells ran out and handed the game a car hit instead of the
+	-- player. Built outside the hook, only when the target/car changes.
+	if CONFIG.CarWallbang and silentVehicle and silentChar then
+		if hookState.targetVeh ~= silentVehicle or hookState.targetVehChar ~= silentChar then
+			local parts = {}
+			local okD, desc = pcall(function()
+				return silentVehicle:GetDescendants()
+			end)
+			if okD and desc then
+				for _, d in ipairs(desc) do
+					if d:IsA("BasePart") and not d:IsDescendantOf(silentChar) then
+						parts[#parts + 1] = d
+					end
+				end
+			end
+			hookState.targetVeh = silentVehicle
+			hookState.targetVehChar = silentChar
+			hookState.targetVehParts = parts
+		end
+	else
+		hookState.targetVeh = nil
+		hookState.targetVehChar = nil
+		hookState.targetVehParts = nil
+	end
 	silentCarSkip = false
 	if silentPart and silentVehicle then
 		local exposed = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
@@ -3175,3 +3201,7 @@ local function buildMenu()
 
 	local function addFovMode()
 		local row = make("Frame", { Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, content)
+		make("TextLabel", {
+			Size = UDim2.new(1, -90, 1, 0),
+			Position = UDim2.new(0, 4, 0, 0),
+			BackgroundTransparency = 1,

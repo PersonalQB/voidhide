@@ -752,7 +752,7 @@ local internalRef = false
 -- and the hook must see this local, not a global shadow
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
-local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil }
+local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil }
 
 local function realMouseLocation()
 	internalRef = true
@@ -2651,6 +2651,32 @@ local function render(dt)
 			silentHum = hum
 			silentVehicle = vehicleOf(char, hum)
 		end
+	end
+	-- Cache the target car's non-character parts for the hook's bulk pierce
+	-- (Car Wallbang). Layer-by-layer only opens SilentPierceDepth parts, so
+	-- multi-part shells ran out and handed the game a car hit instead of the
+	-- player. Built outside the hook, only when the target/car changes.
+	if CONFIG.CarWallbang and silentVehicle and silentChar then
+		if hookState.targetVeh ~= silentVehicle or hookState.targetVehChar ~= silentChar then
+			local parts = {}
+			local okD, desc = pcall(function()
+				return silentVehicle:GetDescendants()
+			end)
+			if okD and desc then
+				for _, d in ipairs(desc) do
+					if d:IsA("BasePart") and not d:IsDescendantOf(silentChar) then
+						parts[#parts + 1] = d
+					end
+				end
+			end
+			hookState.targetVeh = silentVehicle
+			hookState.targetVehChar = silentChar
+			hookState.targetVehParts = parts
+		end
+	else
+		hookState.targetVeh = nil
+		hookState.targetVehChar = nil
+		hookState.targetVehParts = nil
 	end
 	silentCarSkip = false
 	if silentPart and silentVehicle then
@@ -5520,8 +5546,22 @@ do
 			end
 			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS + (hookSeated and SEATED_PIERCE_BONUS or 0)) or 0
 			local targetUsed, ownUsed = 0, 0
+			-- Car Wallbang bulk path: exclude every non-character part of the
+			-- target car in one cast. Layer-by-layer only opens SilentPierceDepth
+			-- parts, so multi-part shells ran out and handed the game a car hit
+			-- instead of the player (silent aim looked like it refused to shoot).
+			local bulkParts = nil
+			if CONFIG.CarWallbang and vehicle and hookState.targetVeh == vehicle then
+				local tp = hookState.targetVehParts
+				if type(tp) == "table" and #tp > 0 then
+					bulkParts = tp
+				end
+			end
+			local bulkActive, bulkAnchor = false, nil
 			local maxSteps = depth + ownDepth
-			for _ = 1, maxSteps do
+			local steps = 0
+			while steps < maxSteps do
+				steps = steps + 1
 				local rp = paramsWith(params, layers)
 				if rp == nil and #layers > 0 then
 					return last -- cannot copy the params: keep what we got
@@ -5572,21 +5612,39 @@ do
 					end
 				end
 				if not blocker then
+					-- after the shell was bulk-excluded, a miss that reaches a
+					-- wall behind the target is handed back as the shell hit so
+					-- the game never gets a nil or a distant result
+					if bulkActive and bulkAnchor then
+						return bulkAnchor
+					end
 					return res -- real obstruction, not part of the target's car
 				end
-				if ownPart then
-					if ownUsed >= ownDepth then
-						return res
+				if not ownPart and bulkParts and not bulkActive and vehicle
+					and safeCall(inst, "IsDescendantOf", vehicle) then
+					for _, p in ipairs(bulkParts) do
+						layers[#layers + 1] = p
 					end
-					ownUsed = ownUsed + 1
+					bulkActive = true
+					bulkAnchor = res
+					targetUsed = depth
+					silentPierced = silentPierced + #bulkParts
+					maxSteps = maxSteps + 1
 				else
-					if targetUsed >= depth then
-						return res
+					if ownPart then
+						if ownUsed >= ownDepth then
+							return res
+						end
+						ownUsed = ownUsed + 1
+					else
+						if targetUsed >= depth then
+							return res
+						end
+						targetUsed = targetUsed + 1
 					end
-					targetUsed = targetUsed + 1
+					layers[#layers + 1] = blocker
+					silentPierced = silentPierced + 1
 				end
-				layers[#layers + 1] = blocker
-				silentPierced = silentPierced + 1
 			end
 			return last
 		end
@@ -6296,4 +6354,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v87 loaded")
+print("[hsaim] v88 loaded")
