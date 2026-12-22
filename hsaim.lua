@@ -43,12 +43,12 @@ local CONFIG = {
 	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
 	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
 	SilentMaxAngle = 45, -- degrees: only redirect when the real aim is this close to the target (0 = off)
-	SilentAccuracy = 100, -- legacy skip-%: only used when Humanize is off
+	SilentAccuracy = 100, -- % of redirected shots that stay on target; with Humanize the rest are real spread misses, without it they are raw skips
 	SilentJitter = 0.22, -- studs: floor random offset around the target point
 	SilentCone = 0.45, -- degrees: angular spread added to every redirected hit (matches real weapon spread)
 	Humanize = true, -- reaction delay + spread-cone misses + head-ratio control
 	ReactMs = 180, -- ms a freshly engaged target must exist before a redirect is allowed
-	HeadRatio = 55, -- rolling headshot share target for Aim Part = Random
+	HeadRatio = 55, -- rolling headshot share target (capped by HeadChance) for Aim Part = Random
 	AimStreamAlign = false, -- rewrite Aim/Track/AimSync to the target once proven direction-like
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
@@ -1063,10 +1063,13 @@ local function rollPart(char, plr, mode)
 			-- roll toward a rolling target share: above the target we bias down,
 			-- below it we bias up, so a lucky or unlucky run self-corrects instead
 			-- of locking into a fixed cycle the way a hard streak cap does.
-			local target = math.clamp(CONFIG.HeadRatio or 55, 0, 100)
+			-- Head Chance is the ceiling: a 25% "legit" setting must not be pulled
+			-- up to a 50-55% rolling ratio just because Head Ratio is higher.
+			local base = pct
+			local target = math.clamp(math.min(CONFIG.HeadRatio or 55, base), 0, 100)
 			local seen = headShots + bodyShots
 			local cur = seen > 0 and (headShots / seen * 100) or target
-			pct = math.clamp(pct + (target - cur), 0, 100)
+			pct = math.clamp(base + (target - cur), 0, 100)
 			if headStreak >= 3 then
 				pct = 0 -- hard backstop, but 3 not 2 so the cycle is not a metronome
 			end
@@ -1433,7 +1436,10 @@ local silentSkipped = 0
 local silentGated = 0 -- shot-like rays left raw by the stealth gates (range/angle/accuracy)
 local silentReact = 0 -- redirects held back only by the human reaction delay
 local silentFireRewrites = 0 -- Fire remotes whose direction was aligned to the redirected hit
-local lastSilentShot = nil -- { origin, hit, at } of the last redirected Raycast that hit the target
+-- Ring of recent redirected hits { origin, hit, at }. Ambient per-frame shot-like
+-- raycasts overwrite a single slot before the real trigger Fire arrives, so the
+-- Fire rewrite matches its origin against the whole ring instead of the latest.
+local recentSilentHits = {}
 local silentAcquireAt = -1e9 -- os.clock() when the current silent target was first engaged
 -- Aim-stream alignment: the vector Aim/Track/AimSync send is unmeasured. These
 -- counters prove at runtime whether it behaves like a camera direction before a
@@ -1452,6 +1458,7 @@ local streamState = {
 	targetAir = false, -- silent target is airborne this frame
 	air = false, -- either side airborne: airborne gate + jump-safe lead apply
 	curveDeg = 0, -- last measured angle between the game's shot dir and the redirect
+	humanMisses = 0, -- deliberate spread misses added by SilentAccuracy while Humanize is on
 }
 local silentCarSkip = false
 local hookSeated = false -- local player is sitting in a seat; refreshed in render
@@ -5617,7 +5624,7 @@ do
 		-- or lands on the exact center of the same part every shot is what gets
 		-- accounts flagged after a few eliminations. Math only: this runs inside
 		-- the namecall hook, so no :Dot / :Cross method calls.
-		local function jitterTarget(origin, target, amount)
+		local function jitterTarget(origin, target, amount, minFrac)
 			local dx, dy, dz = target.X - origin.X, target.Y - origin.Y, target.Z - origin.Z
 			local len = math.sqrt(dx * dx + dy * dy + dz * dz)
 			if len < 0.01 or amount <= 0 then
@@ -5636,7 +5643,13 @@ do
 			end
 			t1x, t1y, t1z = t1x / l1, t1y / l1, t1z / l1
 			local t2x, t2y, t2z = uy * t1z - uz * t1y, uz * t1x - ux * t1z, ux * t1y - uy * t1x
-			local r = math.sqrt(math.random()) * amount
+			local frac = math.sqrt(math.random())
+			if minFrac then
+				-- deliberate miss: keep the offset outside the inner disk so it
+				-- cannot land back on the target by bad luck
+				frac = minFrac + (1 - minFrac) * math.random()
+			end
+			local r = frac * amount
 			local ang = math.random() * math.pi * 2
 			local a, b = math.cos(ang) * r, math.sin(ang) * r
 			return Vector3.new(
@@ -5753,6 +5766,21 @@ do
 				if cone > 0 then
 					jit = jit + math.tan(math.rad(cone * math.sqrt(math.random()))) * dist
 				end
+				if jit > 0 then
+					target = jitterTarget(origin, target, jit)
+				end
+				-- Silent Accuracy used to be skipped entirely while Humanize was
+				-- on, so "95" redirected 100% of shots. Roll the configured miss
+				-- and push it outside the body as a real spread miss instead of
+				-- handing the game a raw shot (a raw shot on a centred crosshair
+				-- still hits, which is not a miss in the server's stats).
+				local acc = CONFIG.SilentAccuracy
+				if acc and acc < 100 and math.random() * 100 >= acc then
+					local missDeg = 3.5 + math.random() * 3.5
+					target = jitterTarget(origin, target, math.tan(math.rad(missDeg)) * dist, 0.7)
+					streamState.humanMisses = streamState.humanMisses + 1
+				end
+				return target
 			end
 			if jit > 0 then
 				target = jitterTarget(origin, target, jit)
@@ -6412,7 +6440,16 @@ do
 				return oldNamecall(self, ...)
 			end
 			local method = getnamecallmethod()
-			local cameraCall = fromCameraModule()
+			-- fromCameraModule() runs debug.info up to 6 levels deep. It used to run
+			-- on EVERY namecall in the game; now each branch calls it only for the
+			-- methods the camera-collision skip actually applies to (Raycast,
+			-- ScreenPointToRay/ViewportPointToRay, FindPartOnRay*). Less per-call
+			-- work and a smaller hook footprint during unrelated game calls.
+			local cameraCall = false
+			if method == "Raycast" or method == "ScreenPointToRay" or method == "ViewportPointToRay"
+				or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+				cameraCall = fromCameraModule()
+			end
 			-- a fire remote marks the shot; the shot-like ray that follows it (or
 			-- preceded it, the game fires before raycasting on some weapons)
 			-- within the window is the one that gets drawn
@@ -6455,66 +6492,101 @@ do
 					-- builds Fire from its own (camera) aim dir, so without this a silent
 					-- shot goes to the server aimed away from the victim while the hit info
 					-- says otherwise; with it, dir + hit agree and stay within the aim gate.
-					local sh = lastSilentShot
-					if sh then
-						local age = os.clock() - sh.at
-						if age > 0.35 then
-							lastSilentShot = nil
-						elseif typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
-							local od = (a1 - sh.origin).Magnitude
-							-- on foot Fire carries the exact ray origin. Seated it can
-							-- carry a car muzzle/seat part, so accept only an origin
-							-- on/inside the shooter's own car (or within 6 studs of the
-							-- ray origin), never any Fire within 60 studs; and while
-							-- seated require the game's own Fire dir to already point
-							-- at this hit so a stale redirect cannot hijack a raw shot.
-							local okOrigin
-							if hookSeated then
-								okOrigin = od <= 0.25 or od <= 6
-								if not okOrigin then
-									local box = hookState.vehBox
-									if box then
-										local bx, by, bz = a1.X - box.x, a1.Y - box.y, a1.Z - box.z
-										local rr = box.r + 4
-										okOrigin = bx * bx + by * by + bz * bz <= rr * rr
-									end
-								end
-							else
-								okOrigin = od <= 0.25 or age <= 0.15
+					-- Drop stale candidates, then pick the best origin match in the
+					-- ring. A single-slot version was overwritten by ambient per-frame
+					-- shot-like rays before the real trigger Fire arrived, so the Fire
+					-- direction could stay on the camera aim while the hit claim
+					-- pointed at the target (the exact mismatch the rewrite exists
+					-- to prevent).
+					local sh = nil
+					if #recentSilentHits > 0 then
+						local nowT = os.clock()
+						for i = #recentSilentHits, 1, -1 do
+							if nowT - recentSilentHits[i].at > 0.35 then
+								table.remove(recentSilentHits, i)
 							end
-							if okOrigin then
-								local toHit = sh.hit - a1
-								if toHit.Magnitude > 0.05 and a2.Magnitude > 0.0001 then
-									local okDir = true
-									if hookSeated then
+						end
+						if typeof(a1) == "Vector3" and typeof(a2) == "Vector3" and a2.Magnitude > 0.0001 then
+							local bestOd = math.huge
+							for i = #recentSilentHits, 1, -1 do
+								local cand = recentSilentHits[i]
+								local age = nowT - cand.at
+								local od = (a1 - cand.origin).Magnitude
+								-- on foot Fire carries the exact ray origin. Seated it can
+								-- carry a car muzzle/seat part, so accept only an origin
+								-- on/inside the shooter's own car (or within 6 studs of the
+								-- ray origin), never any Fire within 60 studs; and while
+								-- seated require the game's own Fire dir to already point
+								-- at this hit so a stale redirect cannot hijack a raw shot.
+								local okOrigin
+								if hookSeated then
+									okOrigin = od <= 0.25 or od <= 6
+									if not okOrigin then
+										local box = hookState.vehBox
+										if box then
+											local bx, by, bz = a1.X - box.x, a1.Y - box.y, a1.Z - box.z
+											local rr = box.r + 4
+											okOrigin = bx * bx + by * by + bz * bz <= rr * rr
+										end
+									end
+								else
+									okOrigin = od <= 0.25 or (od <= 1.5 and age <= 0.05)
+								end
+								if okOrigin then
+									local toHit = cand.hit - a1
+									local okDir = toHit.Magnitude > 0.05
+									if okDir and hookSeated then
 										local d = dotUnit(a2, toHit.Unit)
 										okDir = d ~= nil and d >= 0.9
 									end
-									if okDir then
-										rewriteDir = toHit.Unit * a2.Magnitude
-										lastSilentShot = nil
-										silentFireRewrites = silentFireRewrites + 1
-										shotTelemetry.fireRewritten = true
-										if hookSeated then
-											seatedDiag.rewrites = seatedDiag.rewrites + 1
-										end
+									if okDir and od < bestOd then
+										bestOd, sh = od, cand
 									end
 								end
 							end
 						end
 					end
-				elseif okLeaf and (leaf == "Aim" or leaf == "Track" or leaf == "AimSync") and pname == "WeaponRemotes" then
-					local v = nil
-					if typeof(a1) == "Vector3" then
-						v = a1
-					elseif typeof(a2) == "Vector3" then
-						v = a2
-					elseif typeof(a3) == "Vector3" then
-						v = a3
+					if sh then
+						for i = #recentSilentHits, 1, -1 do
+							if recentSilentHits[i] == sh then
+								table.remove(recentSilentHits, i)
+								break
+							end
+						end
+						local toHit = sh.hit - a1
+						rewriteDir = toHit.Unit * a2.Magnitude
+						silentFireRewrites = silentFireRewrites + 1
+						shotTelemetry.fireRewritten = true
+						if hookSeated then
+							seatedDiag.rewrites = seatedDiag.rewrites + 1
+						end
 					end
+				elseif okLeaf and (leaf == "Aim" or leaf == "Track" or leaf == "AimSync") and pname == "WeaponRemotes" then
+					-- Pick the direction-like arg: a unit vector (0.85-1.15 mag)
+					-- with the highest dot against Camera.LookVector. The old code
+					-- always sampled the first Vector3, which on Track is a position
+					-- vector while arg2 looks like a direction; that made
+					-- streamAlign: armed=false and fireDir.AimStream meaningless.
+					local v, vIdx = nil, 0
+					local bestUnit, bestDot = false, -2
+					local function consider(arg, idx)
+						if typeof(arg) ~= "Vector3" then
+							return
+						end
+						local m = arg.Magnitude
+						local unitish = m >= 0.85 and m <= 1.15
+						local dv = (camNow and dotUnit(arg, camNow.CFrame.LookVector)) or -2
+						if v == nil or (unitish and not bestUnit) or (unitish == bestUnit and dv > bestDot) then
+							v, vIdx, bestUnit, bestDot = arg, idx, unitish, dv
+						end
+					end
+					consider(a1, 1)
+					consider(a2, 2)
+					consider(a3, 3)
 					shotTelemetry.aimRemote = leaf
 					shotTelemetry.aimAt = os.clock()
 					shotTelemetry.aimArgc = argc
+					shotTelemetry.aimArgIdx = vIdx
 					shotTelemetry.aimVecRaw = v
 					shotTelemetry.aimVec = v and fmtShort(v, 0) or "none"
 					local dCam = (v and camNow) and dotUnit(v, camNow.CFrame.LookVector) or nil
@@ -6530,17 +6602,9 @@ do
 						end
 						if CONFIG.AimStreamAlign and streamIsDirection() then
 							local aligned = alignAimStream(v)
-							if aligned then
-								if a1 == v then
-									rewriteArg, rewriteVal = 1, aligned
-								elseif a2 == v then
-									rewriteArg, rewriteVal = 2, aligned
-								elseif a3 == v then
-									rewriteArg, rewriteVal = 3, aligned
-								end
-								if rewriteArg then
-									streamState.rewrites = streamState.rewrites + 1
-								end
+							if aligned and vIdx > 0 then
+								rewriteArg, rewriteVal = vIdx, aligned
+								streamState.rewrites = streamState.rewrites + 1
 							end
 						end
 					end
@@ -6658,7 +6722,11 @@ do
 							local inst = res.Instance
 							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
-								lastSilentShot = { origin = origin, hit = res.Position, at = os.clock() }
+								local hitNow = os.clock()
+								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow }
+								if #recentSilentHits > 8 then
+									table.remove(recentSilentHits, 1)
+								end
 								if hookSeated then
 									seatedDiag.hits = seatedDiag.hits + 1
 									seatedDiag.reason = "hit"
@@ -7018,4 +7086,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v92 loaded")
+print("[hsaim] v93 loaded")

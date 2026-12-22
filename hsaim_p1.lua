@@ -43,12 +43,12 @@ local CONFIG = {
 	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
 	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
 	SilentMaxAngle = 45, -- degrees: only redirect when the real aim is this close to the target (0 = off)
-	SilentAccuracy = 100, -- legacy skip-%: only used when Humanize is off
+	SilentAccuracy = 100, -- % of redirected shots that stay on target; with Humanize the rest are real spread misses, without it they are raw skips
 	SilentJitter = 0.22, -- studs: floor random offset around the target point
 	SilentCone = 0.45, -- degrees: angular spread added to every redirected hit (matches real weapon spread)
 	Humanize = true, -- reaction delay + spread-cone misses + head-ratio control
 	ReactMs = 180, -- ms a freshly engaged target must exist before a redirect is allowed
-	HeadRatio = 55, -- rolling headshot share target for Aim Part = Random
+	HeadRatio = 55, -- rolling headshot share target (capped by HeadChance) for Aim Part = Random
 	AimStreamAlign = false, -- rewrite Aim/Track/AimSync to the target once proven direction-like
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
@@ -1063,10 +1063,13 @@ local function rollPart(char, plr, mode)
 			-- roll toward a rolling target share: above the target we bias down,
 			-- below it we bias up, so a lucky or unlucky run self-corrects instead
 			-- of locking into a fixed cycle the way a hard streak cap does.
-			local target = math.clamp(CONFIG.HeadRatio or 55, 0, 100)
+			-- Head Chance is the ceiling: a 25% "legit" setting must not be pulled
+			-- up to a 50-55% rolling ratio just because Head Ratio is higher.
+			local base = pct
+			local target = math.clamp(math.min(CONFIG.HeadRatio or 55, base), 0, 100)
 			local seen = headShots + bodyShots
 			local cur = seen > 0 and (headShots / seen * 100) or target
-			pct = math.clamp(pct + (target - cur), 0, 100)
+			pct = math.clamp(base + (target - cur), 0, 100)
 			if headStreak >= 3 then
 				pct = 0 -- hard backstop, but 3 not 2 so the cycle is not a metronome
 			end
@@ -1433,7 +1436,10 @@ local silentSkipped = 0
 local silentGated = 0 -- shot-like rays left raw by the stealth gates (range/angle/accuracy)
 local silentReact = 0 -- redirects held back only by the human reaction delay
 local silentFireRewrites = 0 -- Fire remotes whose direction was aligned to the redirected hit
-local lastSilentShot = nil -- { origin, hit, at } of the last redirected Raycast that hit the target
+-- Ring of recent redirected hits { origin, hit, at }. Ambient per-frame shot-like
+-- raycasts overwrite a single slot before the real trigger Fire arrives, so the
+-- Fire rewrite matches its origin against the whole ring instead of the latest.
+local recentSilentHits = {}
 local silentAcquireAt = -1e9 -- os.clock() when the current silent target was first engaged
 -- Aim-stream alignment: the vector Aim/Track/AimSync send is unmeasured. These
 -- counters prove at runtime whether it behaves like a camera direction before a
@@ -1452,6 +1458,7 @@ local streamState = {
 	targetAir = false, -- silent target is airborne this frame
 	air = false, -- either side airborne: airborne gate + jump-safe lead apply
 	curveDeg = 0, -- last measured angle between the game's shot dir and the redirect
+	humanMisses = 0, -- deliberate spread misses added by SilentAccuracy while Humanize is on
 }
 local silentCarSkip = false
 local hookSeated = false -- local player is sitting in a seat; refreshed in render
@@ -3570,3 +3577,41 @@ local function buildMenu()
 					TextXAlignment = Enum.TextXAlignment.Left,
 				}, profList)
 				make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+				btn.MouseButton1Click:Connect(function()
+					local okName, err = PROFILES.applyName(name)
+					if okName then
+						applyProfileThenUi(true, okName)
+						profileMsg("loaded profile: " .. okName)
+					else
+						profileMsg("load failed: " .. tostring(err), DIM)
+						configRefresh()
+					end
+				end)
+			end
+		end
+
+		profileButton("save current as new", 9, Color3.fromRGB(36, 84, 56), function()
+			local created, err = PROFILES.create(nameBox.Text)
+			if created then
+				nameBox.Text = ""
+				profileMsg("saved current settings into: " .. created)
+			else
+				profileMsg("not saved: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
+			local okName, err = PROFILES.applySelected()
+			if okName then
+				applyProfileThenUi(true, okName)
+				profileMsg("loaded profile: " .. okName)
+			else
+				profileMsg("not loaded: " .. tostring(err), DIM)
+				configRefresh()
+			end
+		end)
+		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
+			local okName, err = PROFILES.override()
+			if okName then
+				profileMsg("overwrote profile: " .. okName .. " with current settings")
