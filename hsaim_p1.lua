@@ -1030,19 +1030,20 @@ local function isCharacterAirborne(char, hum)
 		return false
 	end
 	if hum then
-		-- a seated Humanoid reports FloorMaterial Air and can have vertical
-		-- vehicle velocity, which must not trip the jump gate while driving
+		-- a seated Humanoid always reports FloorMaterial Air (vehicle physics),
+		-- so ignore only that signal while seated; real vertical car velocity
+		-- still counts through the root check below
 		local okSeat, sit, sp = pcall(function()
 			return hum.Sit, hum.SeatPart
 		end)
-		if okSeat and (sit or sp ~= nil) then
-			return false
-		end
-		local ok, fm = pcall(function()
-			return hum.FloorMaterial
-		end)
-		if ok and fm == Enum.Material.Air then
-			return true
+		local seated = okSeat and (sit or sp ~= nil)
+		if not seated then
+			local ok, fm = pcall(function()
+				return hum.FloorMaterial
+			end)
+			if ok and fm == Enum.Material.Air then
+				return true
+			end
 		end
 	end
 	local root = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
@@ -3205,3 +3206,32 @@ local function buildMenu()
 			Size = UDim2.new(1, -90, 1, 0),
 			Position = UDim2.new(0, 4, 0, 0),
 			BackgroundTransparency = 1,
+			Text = "FOV Mode",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, row)
+		local btn = make("TextButton", {
+			Size = UDim2.new(0, 74, 0, 22),
+			Position = UDim2.new(1, -78, 0.5, -11),
+			BackgroundColor3 = ROWBG,
+			BorderSizePixel = 0,
+			Text = CONFIG.FOVMode,
+			TextColor3 = TEXT,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, row)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+		btn.MouseButton1Click:Connect(function()
+			if CONFIG.FOVMode == "Auto" then
+				CONFIG.FOVMode = "Cursor"
+			elseif CONFIG.FOVMode == "Cursor" then
+				CONFIG.FOVMode = "Center"
+			else
+				CONFIG.FOVMode = "Auto"
+			end
+			btn.Text = CONFIG.FOVMode
+			scheduleSave()
+		end)

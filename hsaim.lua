@@ -1030,19 +1030,20 @@ local function isCharacterAirborne(char, hum)
 		return false
 	end
 	if hum then
-		-- a seated Humanoid reports FloorMaterial Air and can have vertical
-		-- vehicle velocity, which must not trip the jump gate while driving
+		-- a seated Humanoid always reports FloorMaterial Air (vehicle physics),
+		-- so ignore only that signal while seated; real vertical car velocity
+		-- still counts through the root check below
 		local okSeat, sit, sp = pcall(function()
 			return hum.Sit, hum.SeatPart
 		end)
-		if okSeat and (sit or sp ~= nil) then
-			return false
-		end
-		local ok, fm = pcall(function()
-			return hum.FloorMaterial
-		end)
-		if ok and fm == Enum.Material.Air then
-			return true
+		local seated = okSeat and (sit or sp ~= nil)
+		if not seated then
+			local ok, fm = pcall(function()
+				return hum.FloorMaterial
+			end)
+			if ok and fm == Enum.Material.Air then
+				return true
+			end
 		end
 	end
 	local root = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
@@ -5055,6 +5056,13 @@ do
 				-- the streamed aim, which is the pattern the server flags
 				maxA = airGate
 			end
+			local seatGate = CONFIG.AirGate or 0
+			if hookSeated and seatGate > 0 and (maxA <= 0 or seatGate < maxA) then
+				-- the car camera rig lags while driving and Fire can be re-based
+				-- to the car muzzle, so seated bends drift like jumps; cap them
+				-- the same way instead of letting driving use the full gate
+				maxA = seatGate
+			end
 			if origLen > 0.001 then
 				local dot = (origDir.X * dx + origDir.Y * dy + origDir.Z * dz) / (origLen * dist)
 				if dot > 1 then
@@ -5276,7 +5284,7 @@ do
 			if not CONFIG.SilentRayGate then
 				return true
 			end
-			if dir.Magnitude < 1 then
+			if dir.Magnitude < 1 or (hookSeated and dir.Magnitude < 5) then
 				if hookSeated then
 					seatedDiag.reason = "shortdir"
 					seatedDiag.detail = string.format("%.2f", dir.Magnitude)
@@ -5284,6 +5292,20 @@ do
 				return false
 			end
 			local u = dir.Unit
+			local seatCos = 0.9
+			if hookSeated then
+				-- wheel/suspension probes are short vertical rays; a seated shot
+				-- that happens to point down is only a shot when it points at the
+				-- target inside the seated bend cap (AirGate), not just loosely
+				local sg = CONFIG.AirGate or 0
+				local ma = CONFIG.SilentMaxAngle or 0
+				if ma > 0 and (sg <= 0 or ma < sg) then
+					sg = ma
+				end
+				if sg > 0 and sg < 90 then
+					seatCos = math.cos(math.rad(sg))
+				end
+			end
 			if math.abs(u.Y) > 0.9 then
 				-- ground / step / slope probe, unless a seated shot from a high
 				-- third-person car camera is genuinely aimed down at the target
@@ -5292,7 +5314,7 @@ do
 					local tx, ty, tz = silentPos.X - origin.X, silentPos.Y - origin.Y, silentPos.Z - origin.Z
 					local tl = math.sqrt(tx * tx + ty * ty + tz * tz)
 					if tl > 0.01 then
-						ok = (u.X * tx + u.Y * ty + u.Z * tz) / tl >= 0.9
+						ok = (u.X * tx + u.Y * ty + u.Z * tz) / tl >= seatCos
 					end
 					if not ok then
 						-- the game's shot dir in a car can come from the vehicle, not
@@ -5305,7 +5327,7 @@ do
 							local cl = math.sqrt(cx * cx + cy * cy + cz * cz)
 							local lk = cam.CFrame.LookVector
 							if cl > 0.01 then
-								ok = (lk.X * cx + lk.Y * cy + lk.Z * cz) / cl >= 0.9
+								ok = (lk.X * cx + lk.Y * cy + lk.Z * cz) / cl >= seatCos
 							end
 						end
 					end
@@ -5822,18 +5844,42 @@ do
 							lastSilentShot = nil
 						elseif typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
 							local od = (a1 - sh.origin).Magnitude
-							-- on foot Fire carries the exact ray origin; seated it can
-							-- carry the car/muzzle origin instead, so also accept a
-							-- fresh redirect (any origin) or a seated origin near the car
-							if od <= 0.25 or age <= 0.15 or (hookSeated and od <= 60) then
+							-- on foot Fire carries the exact ray origin. Seated it can
+							-- carry a car muzzle/seat part, so accept only an origin
+							-- on/inside the shooter's own car (or within 6 studs of the
+							-- ray origin), never any Fire within 60 studs; and while
+							-- seated require the game's own Fire dir to already point
+							-- at this hit so a stale redirect cannot hijack a raw shot.
+							local okOrigin
+							if hookSeated then
+								okOrigin = od <= 0.25 or od <= 6
+								if not okOrigin then
+									local box = hookState.vehBox
+									if box then
+										local bx, by, bz = a1.X - box.x, a1.Y - box.y, a1.Z - box.z
+										local rr = box.r + 4
+										okOrigin = bx * bx + by * by + bz * bz <= rr * rr
+									end
+								end
+							else
+								okOrigin = od <= 0.25 or age <= 0.15
+							end
+							if okOrigin then
 								local toHit = sh.hit - a1
 								if toHit.Magnitude > 0.05 and a2.Magnitude > 0.0001 then
-									rewriteDir = toHit.Unit * a2.Magnitude
-									lastSilentShot = nil
-									silentFireRewrites = silentFireRewrites + 1
-									shotTelemetry.fireRewritten = true
+									local okDir = true
 									if hookSeated then
-										seatedDiag.rewrites = seatedDiag.rewrites + 1
+										local d = dotUnit(a2, toHit.Unit)
+										okDir = d ~= nil and d >= 0.9
+									end
+									if okDir then
+										rewriteDir = toHit.Unit * a2.Magnitude
+										lastSilentShot = nil
+										silentFireRewrites = silentFireRewrites + 1
+										shotTelemetry.fireRewritten = true
+										if hookSeated then
+											seatedDiag.rewrites = seatedDiag.rewrites + 1
+										end
 									end
 								end
 							end
@@ -6354,4 +6400,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v88 loaded")
+print("[hsaim] v89 loaded")
