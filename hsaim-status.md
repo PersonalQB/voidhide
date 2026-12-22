@@ -7,12 +7,12 @@ Last reviewed: 2026-12-21 (`v88` pushed `ce1aed9`; raw `main` verified serving `
 ## Version / loadstring status
   
 - **Local `hsaim.lua` version: `v90`** (print `[hsaim] v90 loaded` only).
-- **GitHub `main` raw serves: `v89`** (pushed `6eb1887`; local v90 is not pushed).
-- **Loadstring IS up to date with local code: NO** (raw `main` still serves v89; local edits are not live for the player until they say push). Use `?v=89` for live, local file for v90 testing.
+- **GitHub `main` raw serves: `v90`** (pushed `e84a612`; raw `main` verified serving v90, len 208003, sha256 `3249f8aea7adca0d63acb5f42df1086a3404bf119ea8a0fdfe2f9c34743e8473`, matches local; split p1 103994 + p2 104009 concat byte-identical).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v90). Use `?v=90`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=88"))()`
-- Split fallback (two ~97KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=88") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=88"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=90"))()`
+- Split fallback (two ~104KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=90") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=90"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
 > **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
@@ -65,13 +65,13 @@ print(f, err)
 
 ## Current task (open)
 
-**v90 (LOCAL, not pushed; `luau-compile` O0/O1/O2 exit 0) — config profiles (named presets) in the `config` tab.**
+**v90 (pushed `e84a612`; raw `main` verified serving v90, sha256 matches local) — config profiles (named presets) in the `config` tab.**
 - New `PROFILES` store (`hsaim_profiles.txt`, `hsaim_profiles v1` format: `selected:<name>`, then `profile:<name>` + `key=encoded` lines) with in-session fallback `getgenv().hsaim_profiles_mem`; no game-facing changes.
 - `config` tab adds: name TextBox, `save current as new` (creates profile from current CONFIG and selects it; existing name reports "use override"), profile list rows (tap = select + apply + update every aim-tab control), `apply selected to current settings`, `override selected with current settings`, `delete selected profile`, summary + last-action status.
 - Profile apply runs `applyConfig`, re-validates enum modes/ranges, saves CONFIG (`saveConfig`), refreshes all aim-tab controls (mode buttons, toggles, binds, slider labels/fills/knobs), clears `bindPending`/`headStreak`, applies the AimMode Hold and DebugShots-off side effects, refreshes the config preview.
 - Console-less API: `getgenv().hsaim_profiles` (`create(name)`, `override()`, `remove()`, `select(name)`, `applyName(name)`, `applySelected()`, `sortedNames()`, fields `data`, `selected`, `file`).
 - Anticheat impact: none — local UI + local file/session storage only; no hooks, remotes, instances in workspace, or behavior changes beyond the user's own saved settings taking effect.
-- Local verify: `luau-compile` O0/O1/O2 exit 0; split parts regenerated p1=103994 p2=104009 total=208003, concat byte-identical, sha256 `3249f8aea7adca0d63acb5f42df1086a3404bf119ea8a0fdfe2f9c34743e8473`. Not pushed.
+- Local verify: `luau-compile` O0/O1/O2 exit 0; split parts p1=103994 p2=104009 total=208003, concat byte-identical, sha256 `3249f8aea7adca0d63acb5f42df1086a3404bf119ea8a0fdfe2f9c34743e8473`; pushed `e84a612`, raw verified serving v90.
 - Live verify: load local `hsaim.lua`, RSHIFT -> `config`, type `foot`, tap `save current as new`, change FOV/AimPart/toggles, tap `foot` row -> all controls update and FOV ring/HUD follow; tap `override selected` after changing a slider then re-tap the row to confirm old values restored; create `car` with different settings, switch rows back and forth; `delete selected profile` removes it; Reload keeps profiles (session memory/file). If `hsaim_profiles.txt` write fails on mobile executor, only session memory persists.
 
 **v89 (pushed `6eb1887`; raw verified serving v89, sha256 matches local) — detected far more often shooting from/in a vehicle than on foot.**
@@ -355,7 +355,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 - **Mouse aim feedback loop works on camera-owning games.** Adaptive gain, overshoot/stall detection, gain reset on ADS camera/FOV swap, distance-aware tolerance + sub-pixel accumulation so long range does not park several pixels off.
 - **Silent aim hooks are lazy and restorable**: `__index` installed only while `SilentAim` on, `__namecall` always installed; `restoreHooks` on unload; `internalRay` bypasses own wall-check raycast.
 - **Config now actually saves** (was silently throwing on `EnumType.Name` every flush). `tostring`-based enum encoding, per-value pcall, read-back verification, in-session cache surviving `Reload`, file→memory merge order.
-- **Named config profiles (v90 local)**: `config` tab saves current CONFIG as a named profile, lists profiles (tap = select + apply), overrides selected with current settings, deletes selected; apply updates every registered aim-tab control and runs the same side effects as manual changes; store is `hsaim_profiles.txt` with session-memory fallback and `getgenv().hsaim_profiles` API. Purely local.
+- **Named config profiles (v90 pushed `e84a612`, raw verified)**: `config` tab saves current CONFIG as a named profile, lists profiles (tap = select + apply), overrides selected with current settings, deletes selected; apply updates every registered aim-tab control and runs the same side effects as manual changes; store is `hsaim_profiles.txt` with session-memory fallback and `getgenv().hsaim_profiles` API. Purely local.
 - **Reload cannot brick the session**: fetch before unload, multiple HTTP entry points, 9s watchdog, visible failure text, button resets.
 - **Unload reachable on mobile**: menu `Unload`/`Reload` buttons; `END` also works regardless of `processed`.
 - **Target picking**: `Distance`/`Health` no longer shadowed by sticky lock (15% hysteresis), random part per engagement, `Head Chance` slider with max 2 head picks in a row.
@@ -463,7 +463,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 ## Priority backlog (next tasks)
 
 ### Immediate
--0. **v90 (LOCAL, not pushed) live check — config profiles**: load local `hsaim.lua`, RSHIFT -> `config`, type `foot` -> `save current as new`, change FOV/AimPart/toggles, tap `foot` row -> controls, ring, HUD follow; change a slider -> `override selected`, change it again, re-tap row -> overridden value returns; make `car` with different settings and switch rows; `delete selected profile`; Reload and confirm profiles survive. Report if `hsaim_profiles.txt` persistence fails.
+-0. **v90 (pushed, raw verified) live check — config profiles**: load `?v=90`, RSHIFT -> `config`, type `foot` -> `save current as new`, change FOV/AimPart/toggles, tap `foot` row -> controls, ring, HUD follow; change a slider -> `override selected`, change it again, re-tap row -> overridden value returns; make `car` with different settings and switch rows; `delete selected profile`; Reload and confirm profiles survive. Report if `hsaim_profiles.txt` persistence fails.
 -0. **v89 (pushed `6eb1887`, raw verified) live check — in-vehicle detection**: load `?v=89`, sit in a car, aim at a ground player, fire. F8 `seatdiag:` should show bends > `AirGate` (12°) rejected (`reason=angle`, `camGate` flat), `curvedeg` <= 12, `shots/redirects/hits` climbing on on-target shots, `rewrites` only for real seated shots. Shoot from the ground too and confirm unchanged. Paste F8 `seatdiag:`, `jump:`, `stealth:` if seated shots stop landing.
 -0. **v88 (pushed `ce1aed9`, raw verified) live check — Car Wallbang vehicle targets**: load `?v=88`, toggle `Car Wallbang` ON, aim at a player seated inside a car and fire. Expect the shot to land on the player (`silent: hits=` climbs, `pierced=` jumps by the cached car part count) instead of only the shell; compare exposed driver, fully enclosed driver, on-foot target, and own-car seating. If it still fails, paste F8 `silent:` (`vehicle= char= shots= hits= pierced= skipped=`) and `seatdiag:`.
 -0. **v85 (LOCAL, not pushed) live check — seated silent aim diagnostics + camera gate**: load local `hsaim.lua`, sit in a car, aim at a ground player, fire. Paste F8 `seatdiag:`, `seat:`, `silent:` lines. `seatdiag:` counters + `reason`/`detail` separate origin gate, vertical gate, empty target, angle/range/react gates, own-car blocker, and camera-gate rescues (`camGate`). `shots` rising with `redirects=0 reason=angle` means the camera-look fallback still failed; `reason=blocker detail=<part>` means pierce hit the car.
