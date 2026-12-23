@@ -1,3 +1,46 @@
+			raw = raw:gsub("^%s+", "")
+			if not raw:match("^hsaim_config v2") then
+				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
+				return
+			end
+			local map = parseConfig(raw)
+			local count = 0
+			for _ in pairs(map) do
+				count = count + 1
+			end
+			if count == 0 then
+				profileMsg("import failed: no key=value lines found", DIM)
+				return
+			end
+			local ok, err = PROFILES.applyMap(map)
+			if not ok then
+				profileMsg("import failed: " .. tostring(err), DIM)
+				configRefresh()
+				return
+			end
+			applyProfileThenUi(true, count)
+			importBox.Text = ""
+			profileMsg("imported config: " .. count .. " keys applied and saved")
+			configRefresh()
+		end)
+
+		configTabBtn.MouseButton1Click:Connect(function()
+			configRefresh()
+			selectTab("config")
+		end)
+		configRefresh()
+	end
+	addConfigTab()
+
+	-- rage tab: one-tap built-in "rage" profile, editable/overridable like any
+	-- other profile from the config tab
+	local function addRageTab()
+		local info = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "rage mode\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nstored as profile \"rage\": loading any other profile or config replaces these settings like any saved config.",
 			TextColor3 = DIM,
 			TextSize = 11,
 			Font = Enum.Font.Code,
@@ -3247,7 +3290,7 @@ do
 							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
 								local hitNow = os.clock()
-								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow, camGate = viaCamGate == true }
+								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow, camGate = viaCamGate == true, char = silentChar }
 								if #recentSilentHits > 8 then
 									table.remove(recentSilentHits, 1)
 								end
@@ -3610,4 +3653,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v95 loaded")
+print("[hsaim] v96 loaded")

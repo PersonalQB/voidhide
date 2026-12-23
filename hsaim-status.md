@@ -2,13 +2,13 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-21 (`v88` pushed `ce1aed9`; raw `main` verified serving `v88`, sha256 matches local)
+Last reviewed: 2026-12-22 (local `v96` unpushed; raw `main` still serves `v95`)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v95`** (pushed `563318c`; raw `main` verified serving v95; print `[hsaim] v95 loaded`).
-- **GitHub `main` raw serves: `v95`** (pushed `563318c`; raw len 227189 LF-normalized, sha256 `fb9f109fa5f608df7ff5cc43bdf36716c638b55f5c46557b5dfd371bc5600ff9`; split p1=113774 p2=113415 concat byte-identical to raw `main`, sha256 matches local LF-normalized).
-- **Loadstring IS up to date with local code: YES** (raw `main` serves v95). Use `?v=95`.
+- **Local `hsaim.lua` version: `v96`** (not pushed; print `[hsaim] v96 loaded`).
+- **GitHub `main` raw serves: `v95`** (pushed `563318c`; raw len 227189 LF-normalized, sha256 `fb9f109fa5f608df7ff5cc43bdf36716c638b55f5c46557b5dfd371bc5600ff9`). Local v96 is NOT live for the player yet — needs explicit push word.
+- **Loadstring IS up to date with local code: NO** (local v96 unpushed; raw `main` serves v95). Use `?v=95` until pushed, then bump to `?v=96`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=95"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -64,6 +64,15 @@ print(f, err)
 - **Single file works now:** after the missing `end` fix, `luau-compile` accepts the full 182KB `hsaim.lua` as one file (O1 bytecode 290840 bytes). The single-file loadstring is primary; the two-part split is only a fallback for executors that actually cap `HttpGet` response size.
 
 ## Current task (open)
+
+**v96 (local only, unpushed; `luau-compile` O0/O1/O2 exit 0) — dead targets for silent aim + dead ESP display, respawn/reset safe.**
+
+User asked: silent aim must not keep detecting dead players, ESP should just display them as dead, and respawn/reset must not break either path.
+- `isDead(char, hum)` rewritten: immediate dead on `Humanoid:GetState() == Dead` or missing `Head`/`HumanoidRootPart`; `Health <= 0` now counts as dead after a 0.12 s debounce (so a one-frame custom-health zero is not death, but a corpse with `Health = 0` and a non-Dead state is no longer targeted). Death debounce timestamps live in `hookState.deadSince`, a weak-key table keyed by character instance, so a respawned/reset character instance never inherits the old corpse timer; health restored clears the timestamp immediately. `resolve` now skips characters with no Humanoid as well as dead ones.
+- `render` clears stale death state at frame start: if `streamState.lastChar` is dead/gone, it drops `lastChar`/`lastSeen` and `locked`, so a fast respawn is a fresh engagement (reaction clock re-arms, no death-gap flicker carryover). `recentSilentHits` entries now store their target `char`; dead/gone entries are purged each frame so Fire rewrite cannot apply a dead body's redirect after respawn.
+- ESP (`updateEsp`): dead players are no longer destroyed/skipped. They stay tracked with `Name [DEAD]`, `DEAD` in the health text, empty red bar, gray highlight, and normal live styling restored as soon as they respawn/reset alive. Entry still rebuilds on `e.char ~= char`; head is re-adorned if the character swaps parts mid-reset.
+- Anticheat impact: none new (no hooks, remotes, or network args); only narrows targeting away from dead bodies and changes local ESP widgets.
+- Pending: player must say push; then regenerate `hsaim_p1.lua`/`hsaim_p2.lua`, bump loadstring `?v=96`, verify raw `main`.
 
 **v95 (pushed `563318c`; raw `main` verified serving v95, sha256 `fb9f109fa5f608df7ff5cc43bdf36716c638b55f5c46557b5dfd371bc5600ff9`; split p1=113774 p2=113415 concat byte-identical; 2026-12-22) — per-player ignore list ("ignore selected people"): ignored players are skipped by aim + silent aim while other valid targets in the same ring are still picked.**
 

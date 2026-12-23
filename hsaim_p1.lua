@@ -1078,7 +1078,7 @@ local internalRef = false
 -- and the hook must see this local, not a global shadow
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
-local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil }
+local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil, deadSince = setmetatable({}, { __mode = "k" }) }
 
 local function realMouseLocation()
 	internalRef = true
@@ -1169,29 +1169,43 @@ local function rollPart(char, plr, mode)
 	return bodyPart(char) or headPart(char)
 end
 
--- Dead detection that survives custom health systems. A lot of games zero the
--- Humanoid.Health for a frame on hit, or keep Health at 0 while a revive timer
--- runs; treating that as death made the player permanently invisible to the
--- scan. Trust the Dead state, and only fall back to Health when the state read
--- itself failed.
+-- Dead detection that survives custom health systems and resets. A one-frame
+-- Health = 0 (custom hit systems) is not death; a zero that persists past the
+-- debounce is. Dead state and a missing aim part are immediate. Tracking is
+-- keyed by the character instance in a weak table, so a respawned/reset
+-- character never inherits the old body's death timer.
 local function isDead(char, hum)
-	if not hum then
-		return false
+	if not char or not hum then
+		return true
 	end
+	local now = os.clock()
+	local ds = hookState.deadSince
 	local ok, state = pcall(function()
 		return hum:GetState()
 	end)
 	if ok and state == Enum.HumanoidStateType.Dead then
+		ds[char] = ds[char] or now
 		return true
 	end
-	if not ok and hum.Health <= 0 then
+	local okHp, hp = pcall(function()
+		return hum.Health
+	end)
+	local hpDead = okHp and typeof(hp) == "number" and hp <= 0
+	-- no part to aim at: the body is either mid-teardown or a corpse
+	if not (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")) then
+		ds[char] = ds[char] or now
 		return true
 	end
-	-- no part to aim at and no health: the character is either gone or a corpse
-	if hum.Health <= 0 and not (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")) then
-		return true
+	if not hpDead then
+		ds[char] = nil
+		return false
 	end
-	return false
+	local since = ds[char]
+	if not since then
+		ds[char] = now
+		return false
+	end
+	return (now - since) >= 0.12
 end
 
 -- Vehicles: a seated player's torso/head sits behind the car shell, so a ray
@@ -1407,7 +1421,7 @@ local function resolve(plr, cam, fov, ref)
 		return nil
 	end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum and isDead(char, hum) then
+	if not hum or isDead(char, hum) then
 		return nil
 	end
 	if CONFIG.TeamCheck and LocalPlayer.Team and plr.Team == LocalPlayer.Team then
@@ -2577,7 +2591,7 @@ local function makeEsp(plr, char, head)
 	hpLbl.Text = ""
 	hpLbl.Parent = root
 
-	return { char = char, head = head, hl = hl, bb = bb, hpBb = hpBb, root = root, track = track, lbl = lbl, hpLbl = hpLbl, barFill = fill, worldH = 5.5 }
+	return { char = char, head = head, hl = hl, bb = bb, hpBb = hpBb, root = root, track = track, lbl = lbl, hpLbl = hpLbl, barFill = fill, worldH = 5.5, dead = false }
 end
 
 local function updateEsp()
@@ -2594,7 +2608,7 @@ local function updateEsp()
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
 
-		local skip = plr == LocalPlayer or not char or not hum or not head or hum.Health <= 0
+		local skip = plr == LocalPlayer or not char or not char.Parent or not hum or not head
 		if not skip and CONFIG.TeamCheck and LocalPlayer.Team and plr.Team == LocalPlayer.Team then
 			skip = true
 		end
@@ -2605,11 +2619,12 @@ local function updateEsp()
 				espEntries[plr] = nil
 			end
 		else
-			if not e or e.char ~= char then
-				if e then
-					destroyEspEntry(e)
-					espEntries[plr] = nil
-				end
+			if e and e.char ~= char then
+				destroyEspEntry(e)
+				espEntries[plr] = nil
+				e = nil
+			end
+			if not e then
 				e = makeEsp(plr, char, head)
 				if e then
 					espEntries[plr] = e
@@ -2617,15 +2632,44 @@ local function updateEsp()
 			end
 
 			if e then
-				local hp = hum.Health
-				local max = math.max(hum.MaxHealth, 1)
-				local frac = math.clamp(hp / max, 0, 1)
-				local col = healthColor(frac)
+				-- the character can swap/rebuild parts on reset; re-adorn on change
+				if e.head ~= head or not e.head.Parent then
+					e.head = head
+					e.bb.Adornee = head
+					e.hpBb.Adornee = head
+				end
+				local dead = isDead(char, hum)
+				e.dead = dead
+				local nameText = displayNameFor(plr)
+				if dead then
+					-- dead bodies stay tracked and read as dead instead of
+					-- vanishing; respawn flips them back to the live style
+					local deadCol = Color3.fromRGB(150, 154, 162)
+					e.lbl.Text = nameText .. " [DEAD]"
+					e.lbl.TextColor3 = Color3.fromRGB(196, 198, 204)
+					e.hpLbl.Text = "DEAD"
+					e.hpLbl.TextColor3 = Color3.fromRGB(232, 104, 100)
+					e.barFill.Size = UDim2.fromScale(1, 0)
+					e.barFill.BackgroundColor3 = Color3.fromRGB(150, 50, 50)
+					e.hl.FillColor = deadCol
+					e.hl.OutlineColor = deadCol:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
+					e.hl.FillTransparency = 0.9
+				else
+					local hp = hum.Health
+					local max = math.max(hum.MaxHealth, 1)
+					local frac = math.clamp(hp / max, 0, 1)
+					local col = healthColor(frac)
 
-				e.lbl.Text = displayNameFor(plr)
-				e.hpLbl.Text = tostring(math.ceil(hp))
-				e.barFill.Size = UDim2.fromScale(1, frac)
-				e.barFill.BackgroundColor3 = barColor(frac)
+					e.lbl.Text = nameText
+					e.lbl.TextColor3 = Color3.fromRGB(240, 242, 245)
+					e.hpLbl.Text = tostring(math.ceil(hp))
+					e.hpLbl.TextColor3 = Color3.fromRGB(214, 218, 224)
+					e.barFill.Size = UDim2.fromScale(1, frac)
+					e.barFill.BackgroundColor3 = barColor(frac)
+					e.hl.FillColor = col
+					e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
+					e.hl.FillTransparency = 0.84
+				end
 
 				-- bounding box changes slowly; refresh at ESP rate, the per-frame
 				-- widget placement runs in updateHpWidget so it tracks smoothly
@@ -2640,8 +2684,6 @@ local function updateEsp()
 					e.centerOffset = bboxCF.Position - rootPart.Position
 					e.worldH = bboxSize.Y
 				end
-				e.hl.FillColor = col
-				e.hl.OutlineColor = col:Lerp(Color3.fromRGB(255, 255, 255), 0.25)
 			end
 		end
 	end
@@ -2920,6 +2962,33 @@ local function render(dt)
 	end
 	table.insert(filterList, Workspace.CurrentCamera)
 	rayParams.FilterDescendantsInstances = filterList
+
+	-- A dead/reset target must not keep the lock, the acquire-grace slot, or a
+	-- pending Fire rewrite alive. Clearing lastChar makes the respawned body a
+	-- fresh engagement, so the reaction clock re-arms instead of treating the
+	-- death gap as a flicker. recentSilentHits entries carry their char.
+	do
+		local prevChar = streamState.lastChar
+		if prevChar then
+			local ph = prevChar.Parent and prevChar:FindFirstChildOfClass("Humanoid")
+			if not prevChar.Parent or (ph and isDead(prevChar, ph)) then
+				streamState.lastChar = nil
+				streamState.lastSeen = -1e9
+				if locked and locked.Character == prevChar then
+					locked = nil
+				end
+			end
+		end
+		for i = #recentSilentHits, 1, -1 do
+			local c = recentSilentHits[i].char
+			if c then
+				local h = c.Parent and c:FindFirstChildOfClass("Humanoid")
+				if not c.Parent or (h and isDead(c, h)) then
+					table.remove(recentSilentHits, i)
+				end
+			end
+		end
+	end
 
 	-- refresh own seat/car before target resolution: resolve() wall-check
 	-- excludes the shooter's own vehicle through hookOwnVehicle
@@ -3744,46 +3813,3 @@ local function buildMenu()
 		end)
 		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
 			local raw = type(importBox.Text) == "string" and importBox.Text or ""
-			raw = raw:gsub("^%s+", "")
-			if not raw:match("^hsaim_config v2") then
-				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
-				return
-			end
-			local map = parseConfig(raw)
-			local count = 0
-			for _ in pairs(map) do
-				count = count + 1
-			end
-			if count == 0 then
-				profileMsg("import failed: no key=value lines found", DIM)
-				return
-			end
-			local ok, err = PROFILES.applyMap(map)
-			if not ok then
-				profileMsg("import failed: " .. tostring(err), DIM)
-				configRefresh()
-				return
-			end
-			applyProfileThenUi(true, count)
-			importBox.Text = ""
-			profileMsg("imported config: " .. count .. " keys applied and saved")
-			configRefresh()
-		end)
-
-		configTabBtn.MouseButton1Click:Connect(function()
-			configRefresh()
-			selectTab("config")
-		end)
-		configRefresh()
-	end
-	addConfigTab()
-
-	-- rage tab: one-tap built-in "rage" profile, editable/overridable like any
-	-- other profile from the config tab
-	local function addRageTab()
-		local info = make("TextLabel", {
-			LayoutOrder = 1,
-			Size = UDim2.new(1, -4, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundTransparency = 1,
-			Text = "rage mode\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nstored as profile \"rage\": loading any other profile or config replaces these settings like any saved config.",
