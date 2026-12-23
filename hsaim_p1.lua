@@ -31,6 +31,7 @@ local CONFIG = {
 	Prediction = 0.10, -- seconds of target velocity to lead with
 	MaxDistance = 1500, -- studs
 	TeamCheck = false,
+	IgnoreList = "", -- comma-separated UserIds skipped by aim + silent aim (persisted)
 	WallCheck = true,
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- "Head", "Body" or "Random" (per target)
@@ -185,6 +186,72 @@ end
 
 local saveConfig, loadConfig
 
+-- Player ignore list: ignored UserIds are skipped before resolve() so neither
+-- visual aim nor silent aim can pick them; the next non-ignored player in the
+-- ring wins instead. Stored in CONFIG.IgnoreList so profiles/export carry it.
+local IGNORE = { ids = {} }
+function IGNORE.parse(raw)
+	local ids = {}
+	if type(raw) ~= "string" then
+		return ids
+	end
+	for token in string.gmatch(raw, "[^,]+") do
+		local digits = string.match(token, "^%s*(%d+)%s*$")
+		if digits then
+			ids[digits] = true
+		end
+	end
+	return ids
+end
+function IGNORE.rebuild()
+	IGNORE.ids = IGNORE.parse(CONFIG.IgnoreList)
+end
+function IGNORE.has(plr)
+	if plr == nil then
+		return false
+	end
+	return IGNORE.ids[tostring(plr.UserId)] == true
+end
+function IGNORE.set(plr, on)
+	if plr == nil then
+		return
+	end
+	local id = tostring(plr.UserId)
+	if on then
+		IGNORE.ids[id] = true
+	else
+		IGNORE.ids[id] = nil
+	end
+end
+function IGNORE.clear()
+	IGNORE.ids = {}
+end
+function IGNORE.count()
+	local n = 0
+	for _ in pairs(IGNORE.ids) do
+		n = n + 1
+	end
+	return n
+end
+function IGNORE.serial()
+	local ids = {}
+	for id in pairs(IGNORE.ids) do
+		ids[#ids + 1] = id
+	end
+	table.sort(ids, function(a, b)
+		local na, nb = tonumber(a), tonumber(b)
+		if na and nb then
+			return na < nb
+		elseif na then
+			return true
+		elseif nb then
+			return false
+		end
+		return a < b
+	end)
+	return table.concat(ids, ",")
+end
+
 -- In-session copy. Mobile executors swap their workspace folder between runs,
 -- so the file can be written and read back in one session and vanish in the
 -- next. This table survives the script reloading inside the same game session,
@@ -209,6 +276,9 @@ local function applyConfig(encoded)
 				applied = true
 			end
 		end
+	end
+	if applied then
+		IGNORE.rebuild()
 	end
 	return applied
 end
@@ -1327,6 +1397,9 @@ end
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
+		return nil
+	end
+	if IGNORE.has(plr) then
 		return nil
 	end
 	local char = plr.Character
@@ -3181,7 +3254,7 @@ local function buildMenu()
 
 	local main = make("Frame", {
 		Name = "Main",
-		Size = UDim2.new(0, 264, 0, 450),
+		Size = UDim2.new(0, 300, 0, 450),
 		Position = UDim2.new(0, 20, 0, 60),
 		BackgroundColor3 = BG,
 		BorderSizePixel = 0,
@@ -3235,7 +3308,7 @@ local function buildMenu()
 		sg.Enabled = false
 	end)
 
-	-- tab strip: aim (existing rows) + names (local-only name spoofer)
+	-- tab strip: aim / names / inv / rage / ignore / config
 	local tabBar = make("Frame", {
 		Name = "Tabs",
 		Size = UDim2.new(1, -20, 0, 24),
@@ -3244,7 +3317,7 @@ local function buildMenu()
 	}, main)
 	make("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 4),
+		Padding = UDim.new(0, 3),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, tabBar)
 
@@ -3255,7 +3328,7 @@ local function buildMenu()
 		local btn = make("TextButton", {
 			Name = "tab_" .. key,
 			LayoutOrder = #tabButtons + 1,
-			Size = UDim2.new(0, 45, 1, 0),
+			Size = UDim2.new(0, 44, 1, 0),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
 			Text = label,
@@ -3305,11 +3378,13 @@ local function buildMenu()
 	local namesTabBtn = addTab("names", "names")
 	local invTabBtn = addTab("inv", "inv")
 	local rageTabBtn = addTab("rage", "rage")
+	local ignoreTabBtn = addTab("ignore", "ignore")
 	local configTabBtn = addTab("config", "config")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
 	local invPage = addPage("inv")
 	local ragePage = addPage("rage")
+	local ignorePage = addPage("ignore")
 	local configPage = addPage("config")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
@@ -3322,6 +3397,9 @@ local function buildMenu()
 	end)
 	rageTabBtn.MouseButton1Click:Connect(function()
 		selectTab("rage")
+	end)
+	ignoreTabBtn.MouseButton1Click:Connect(function()
+		selectTab("ignore")
 	end)
 
 	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
@@ -3649,3 +3727,63 @@ local function buildMenu()
 		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
 			local okName, err = PROFILES.override()
 			if okName then
+				profileMsg("overwrote profile: " .. okName .. " with current settings")
+			else
+				profileMsg("not overwritten: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
+			local okName, err = PROFILES.remove()
+			if okName then
+				profileMsg("deleted profile: " .. okName)
+			else
+				profileMsg("not deleted: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
+			local raw = type(importBox.Text) == "string" and importBox.Text or ""
+			raw = raw:gsub("^%s+", "")
+			if not raw:match("^hsaim_config v2") then
+				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
+				return
+			end
+			local map = parseConfig(raw)
+			local count = 0
+			for _ in pairs(map) do
+				count = count + 1
+			end
+			if count == 0 then
+				profileMsg("import failed: no key=value lines found", DIM)
+				return
+			end
+			local ok, err = PROFILES.applyMap(map)
+			if not ok then
+				profileMsg("import failed: " .. tostring(err), DIM)
+				configRefresh()
+				return
+			end
+			applyProfileThenUi(true, count)
+			importBox.Text = ""
+			profileMsg("imported config: " .. count .. " keys applied and saved")
+			configRefresh()
+		end)
+
+		configTabBtn.MouseButton1Click:Connect(function()
+			configRefresh()
+			selectTab("config")
+		end)
+		configRefresh()
+	end
+	addConfigTab()
+
+	-- rage tab: one-tap built-in "rage" profile, editable/overridable like any
+	-- other profile from the config tab
+	local function addRageTab()
+		local info = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "rage mode\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nstored as profile \"rage\": loading any other profile or config replaces these settings like any saved config.",

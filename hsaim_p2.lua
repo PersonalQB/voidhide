@@ -1,63 +1,3 @@
-				profileMsg("overwrote profile: " .. okName .. " with current settings")
-			else
-				profileMsg("not overwritten: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
-			local okName, err = PROFILES.remove()
-			if okName then
-				profileMsg("deleted profile: " .. okName)
-			else
-				profileMsg("not deleted: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
-			local raw = type(importBox.Text) == "string" and importBox.Text or ""
-			raw = raw:gsub("^%s+", "")
-			if not raw:match("^hsaim_config v2") then
-				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
-				return
-			end
-			local map = parseConfig(raw)
-			local count = 0
-			for _ in pairs(map) do
-				count = count + 1
-			end
-			if count == 0 then
-				profileMsg("import failed: no key=value lines found", DIM)
-				return
-			end
-			local ok, err = PROFILES.applyMap(map)
-			if not ok then
-				profileMsg("import failed: " .. tostring(err), DIM)
-				configRefresh()
-				return
-			end
-			applyProfileThenUi(true, count)
-			importBox.Text = ""
-			profileMsg("imported config: " .. count .. " keys applied and saved")
-			configRefresh()
-		end)
-
-		configTabBtn.MouseButton1Click:Connect(function()
-			configRefresh()
-			selectTab("config")
-		end)
-		configRefresh()
-	end
-	addConfigTab()
-
-	-- rage tab: one-tap built-in "rage" profile, editable/overridable like any
-	-- other profile from the config tab
-	local function addRageTab()
-		local info = make("TextLabel", {
-			LayoutOrder = 1,
-			Size = UDim2.new(1, -4, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundTransparency = 1,
-			Text = "rage mode\nsilent aim on, aim gate 180, cone 0, jitter 0, humanize off, head only, snap, fov 400, prediction 0.4, air gate 45, air lead 4. keeps range clamp + ray gate on.\nstored as profile \"rage\": loading any other profile or config replaces these settings like any saved config.",
 			TextColor3 = DIM,
 			TextSize = 11,
 			Font = Enum.Font.Code,
@@ -116,6 +56,173 @@
 		refreshRageTab()
 	end
 	addRageTab()
+
+	-- ignore tab: tap a player to skip them in target picking (aim + silent aim).
+	-- Ignored players are removed before scoring, so a non-ignored enemy in the
+	-- same ring is picked instead of the ignored friend.
+	local function addIgnoreTab()
+		local info = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "ignored players are skipped by aim and silent aim. when an ignored friend and an enemy are both in the ring, only the enemy is picked. saved by user id in CONFIG.IgnoreList.",
+			TextColor3 = DIM,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ignorePage)
+		local status = make("TextLabel", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ignorePage)
+		local list = make("Frame", {
+			LayoutOrder = 3,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+		}, ignorePage)
+		make("UIListLayout", {
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, list)
+		local clearBtn = make("TextButton", {
+			LayoutOrder = 4,
+			Size = UDim2.new(1, -4, 0, 30),
+			BackgroundColor3 = Color3.fromRGB(104, 42, 42),
+			BorderSizePixel = 0,
+			Text = "clear ignore list",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, ignorePage)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, clearBtn)
+
+		local lastSig = ""
+		local function playerLabel(plr)
+			local label = plr.Name
+			pcall(function()
+				local dn = plr.DisplayName
+				if type(dn) == "string" and dn ~= "" and dn ~= plr.Name then
+					label = dn .. " (@" .. plr.Name .. ")"
+				end
+			end)
+			return label
+		end
+
+		local ignoreRefresh
+		ignoreRefresh = function(force)
+			local players = {}
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					players[#players + 1] = plr
+				end
+			end
+			table.sort(players, function(a, b)
+				return string.lower(a.Name) < string.lower(b.Name)
+			end)
+			local sigParts = { tostring(IGNORE.count()), tostring(CONFIG.IgnoreList or "") }
+			for _, plr in ipairs(players) do
+				sigParts[#sigParts + 1] = tostring(plr.UserId) .. ":" .. (IGNORE.has(plr) and "1" or "0")
+			end
+			local sig = table.concat(sigParts, "|")
+			status.Text = string.format(
+				"ignored ids: %d   other players online: %d\ntap a player below to toggle ignore",
+				IGNORE.count(),
+				#players
+			)
+			if not force and sig == lastSig then
+				return
+			end
+			lastSig = sig
+			for _, child in ipairs(list:GetChildren()) do
+				if child:IsA("TextButton") or child.Name == "empty" then
+					child:Destroy()
+				end
+			end
+			if #players == 0 then
+				local empty = make("TextLabel", {
+					LayoutOrder = 1,
+					Size = UDim2.new(1, 0, 0, 24),
+					BackgroundTransparency = 1,
+					Text = "no other players online",
+					TextColor3 = DIM,
+					TextSize = 11,
+					Font = Enum.Font.Code,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, list)
+				empty.Name = "empty"
+				return
+			end
+			for i, plr in ipairs(players) do
+				local ignored = IGNORE.has(plr)
+				local btn = make("TextButton", {
+					LayoutOrder = i,
+					Size = UDim2.new(1, 0, 0, 30),
+					BackgroundColor3 = ignored and Color3.fromRGB(104, 42, 42) or ROWBG,
+					BorderSizePixel = 0,
+					Text = (ignored and "[IGNORED] " or "          ") .. playerLabel(plr),
+					TextColor3 = TEXT,
+					TextSize = 12,
+					Font = Enum.Font.Code,
+					AutoButtonColor = false,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, list)
+				make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+				btn.MouseButton1Click:Connect(function()
+					IGNORE.set(plr, not IGNORE.has(plr))
+					CONFIG.IgnoreList = IGNORE.serial()
+					if locked == plr and IGNORE.has(plr) then
+						locked = nil
+					end
+					scheduleSave()
+					ignoreRefresh(true)
+					if configRefresh then
+						pcall(configRefresh)
+					end
+				end)
+			end
+		end
+
+		clearBtn.MouseButton1Click:Connect(function()
+			IGNORE.clear()
+			CONFIG.IgnoreList = ""
+			scheduleSave()
+			ignoreRefresh(true)
+			if configRefresh then
+				pcall(configRefresh)
+			end
+		end)
+		ignoreTabBtn.MouseButton1Click:Connect(function()
+			ignoreRefresh(true)
+		end)
+		refreshControls[#refreshControls + 1] = function()
+			ignoreRefresh(true)
+		end
+		ignoreRefresh(true)
+		task.spawn(function()
+			while ignorePage and ignorePage.Parent and menuSG and menuSG.Parent do
+				task.wait(1)
+				if ignorePage.Visible then
+					pcall(ignoreRefresh, false)
+				end
+			end
+		end)
+	end
+	addIgnoreTab()
 	selectTab("aim")
 
 	-- drag
@@ -1713,6 +1820,7 @@ local function collectDump()
 	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
 	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " probes=", tostring(seatedDiag.probes), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
+	add("ignore: count=", tostring(IGNORE.count()), " targetIgnored=", tostring(locked ~= nil and IGNORE.has(locked)))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -3502,4 +3610,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v94 loaded")
+print("[hsaim] v95 loaded")

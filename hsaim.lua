@@ -31,6 +31,7 @@ local CONFIG = {
 	Prediction = 0.10, -- seconds of target velocity to lead with
 	MaxDistance = 1500, -- studs
 	TeamCheck = false,
+	IgnoreList = "", -- comma-separated UserIds skipped by aim + silent aim (persisted)
 	WallCheck = true,
 	IgnoreNear = 5, -- studs from camera treated as own gear, not walls
 	AimPart = "Head", -- "Head", "Body" or "Random" (per target)
@@ -185,6 +186,72 @@ end
 
 local saveConfig, loadConfig
 
+-- Player ignore list: ignored UserIds are skipped before resolve() so neither
+-- visual aim nor silent aim can pick them; the next non-ignored player in the
+-- ring wins instead. Stored in CONFIG.IgnoreList so profiles/export carry it.
+local IGNORE = { ids = {} }
+function IGNORE.parse(raw)
+	local ids = {}
+	if type(raw) ~= "string" then
+		return ids
+	end
+	for token in string.gmatch(raw, "[^,]+") do
+		local digits = string.match(token, "^%s*(%d+)%s*$")
+		if digits then
+			ids[digits] = true
+		end
+	end
+	return ids
+end
+function IGNORE.rebuild()
+	IGNORE.ids = IGNORE.parse(CONFIG.IgnoreList)
+end
+function IGNORE.has(plr)
+	if plr == nil then
+		return false
+	end
+	return IGNORE.ids[tostring(plr.UserId)] == true
+end
+function IGNORE.set(plr, on)
+	if plr == nil then
+		return
+	end
+	local id = tostring(plr.UserId)
+	if on then
+		IGNORE.ids[id] = true
+	else
+		IGNORE.ids[id] = nil
+	end
+end
+function IGNORE.clear()
+	IGNORE.ids = {}
+end
+function IGNORE.count()
+	local n = 0
+	for _ in pairs(IGNORE.ids) do
+		n = n + 1
+	end
+	return n
+end
+function IGNORE.serial()
+	local ids = {}
+	for id in pairs(IGNORE.ids) do
+		ids[#ids + 1] = id
+	end
+	table.sort(ids, function(a, b)
+		local na, nb = tonumber(a), tonumber(b)
+		if na and nb then
+			return na < nb
+		elseif na then
+			return true
+		elseif nb then
+			return false
+		end
+		return a < b
+	end)
+	return table.concat(ids, ",")
+end
+
 -- In-session copy. Mobile executors swap their workspace folder between runs,
 -- so the file can be written and read back in one session and vanish in the
 -- next. This table survives the script reloading inside the same game session,
@@ -209,6 +276,9 @@ local function applyConfig(encoded)
 				applied = true
 			end
 		end
+	end
+	if applied then
+		IGNORE.rebuild()
 	end
 	return applied
 end
@@ -1327,6 +1397,9 @@ end
 -- returns part, aimPos, screenDistance or nil
 local function resolve(plr, cam, fov, ref)
 	if plr == LocalPlayer then
+		return nil
+	end
+	if IGNORE.has(plr) then
 		return nil
 	end
 	local char = plr.Character
@@ -3181,7 +3254,7 @@ local function buildMenu()
 
 	local main = make("Frame", {
 		Name = "Main",
-		Size = UDim2.new(0, 264, 0, 450),
+		Size = UDim2.new(0, 300, 0, 450),
 		Position = UDim2.new(0, 20, 0, 60),
 		BackgroundColor3 = BG,
 		BorderSizePixel = 0,
@@ -3235,7 +3308,7 @@ local function buildMenu()
 		sg.Enabled = false
 	end)
 
-	-- tab strip: aim (existing rows) + names (local-only name spoofer)
+	-- tab strip: aim / names / inv / rage / ignore / config
 	local tabBar = make("Frame", {
 		Name = "Tabs",
 		Size = UDim2.new(1, -20, 0, 24),
@@ -3244,7 +3317,7 @@ local function buildMenu()
 	}, main)
 	make("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 4),
+		Padding = UDim.new(0, 3),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, tabBar)
 
@@ -3255,7 +3328,7 @@ local function buildMenu()
 		local btn = make("TextButton", {
 			Name = "tab_" .. key,
 			LayoutOrder = #tabButtons + 1,
-			Size = UDim2.new(0, 45, 1, 0),
+			Size = UDim2.new(0, 44, 1, 0),
 			BackgroundColor3 = ROWBG,
 			BorderSizePixel = 0,
 			Text = label,
@@ -3305,11 +3378,13 @@ local function buildMenu()
 	local namesTabBtn = addTab("names", "names")
 	local invTabBtn = addTab("inv", "inv")
 	local rageTabBtn = addTab("rage", "rage")
+	local ignoreTabBtn = addTab("ignore", "ignore")
 	local configTabBtn = addTab("config", "config")
 	local content = addPage("aim")
 	local namesPage = addPage("names")
 	local invPage = addPage("inv")
 	local ragePage = addPage("rage")
+	local ignorePage = addPage("ignore")
 	local configPage = addPage("config")
 	aimTabBtn.MouseButton1Click:Connect(function()
 		selectTab("aim")
@@ -3322,6 +3397,9 @@ local function buildMenu()
 	end)
 	rageTabBtn.MouseButton1Click:Connect(function()
 		selectTab("rage")
+	end)
+	ignoreTabBtn.MouseButton1Click:Connect(function()
+		selectTab("ignore")
 	end)
 
 	-- config tab: live dump of CONFIG in the same hsaim_config v2 format the
@@ -3767,6 +3845,173 @@ local function buildMenu()
 		refreshRageTab()
 	end
 	addRageTab()
+
+	-- ignore tab: tap a player to skip them in target picking (aim + silent aim).
+	-- Ignored players are removed before scoring, so a non-ignored enemy in the
+	-- same ring is picked instead of the ignored friend.
+	local function addIgnoreTab()
+		local info = make("TextLabel", {
+			LayoutOrder = 1,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "ignored players are skipped by aim and silent aim. when an ignored friend and an enemy are both in the ring, only the enemy is picked. saved by user id in CONFIG.IgnoreList.",
+			TextColor3 = DIM,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ignorePage)
+		local status = make("TextLabel", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}, ignorePage)
+		local list = make("Frame", {
+			LayoutOrder = 3,
+			Size = UDim2.new(1, -4, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+		}, ignorePage)
+		make("UIListLayout", {
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, list)
+		local clearBtn = make("TextButton", {
+			LayoutOrder = 4,
+			Size = UDim2.new(1, -4, 0, 30),
+			BackgroundColor3 = Color3.fromRGB(104, 42, 42),
+			BorderSizePixel = 0,
+			Text = "clear ignore list",
+			TextColor3 = TEXT,
+			TextSize = 13,
+			Font = Enum.Font.Code,
+			AutoButtonColor = false,
+		}, ignorePage)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, clearBtn)
+
+		local lastSig = ""
+		local function playerLabel(plr)
+			local label = plr.Name
+			pcall(function()
+				local dn = plr.DisplayName
+				if type(dn) == "string" and dn ~= "" and dn ~= plr.Name then
+					label = dn .. " (@" .. plr.Name .. ")"
+				end
+			end)
+			return label
+		end
+
+		local ignoreRefresh
+		ignoreRefresh = function(force)
+			local players = {}
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					players[#players + 1] = plr
+				end
+			end
+			table.sort(players, function(a, b)
+				return string.lower(a.Name) < string.lower(b.Name)
+			end)
+			local sigParts = { tostring(IGNORE.count()), tostring(CONFIG.IgnoreList or "") }
+			for _, plr in ipairs(players) do
+				sigParts[#sigParts + 1] = tostring(plr.UserId) .. ":" .. (IGNORE.has(plr) and "1" or "0")
+			end
+			local sig = table.concat(sigParts, "|")
+			status.Text = string.format(
+				"ignored ids: %d   other players online: %d\ntap a player below to toggle ignore",
+				IGNORE.count(),
+				#players
+			)
+			if not force and sig == lastSig then
+				return
+			end
+			lastSig = sig
+			for _, child in ipairs(list:GetChildren()) do
+				if child:IsA("TextButton") or child.Name == "empty" then
+					child:Destroy()
+				end
+			end
+			if #players == 0 then
+				local empty = make("TextLabel", {
+					LayoutOrder = 1,
+					Size = UDim2.new(1, 0, 0, 24),
+					BackgroundTransparency = 1,
+					Text = "no other players online",
+					TextColor3 = DIM,
+					TextSize = 11,
+					Font = Enum.Font.Code,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, list)
+				empty.Name = "empty"
+				return
+			end
+			for i, plr in ipairs(players) do
+				local ignored = IGNORE.has(plr)
+				local btn = make("TextButton", {
+					LayoutOrder = i,
+					Size = UDim2.new(1, 0, 0, 30),
+					BackgroundColor3 = ignored and Color3.fromRGB(104, 42, 42) or ROWBG,
+					BorderSizePixel = 0,
+					Text = (ignored and "[IGNORED] " or "          ") .. playerLabel(plr),
+					TextColor3 = TEXT,
+					TextSize = 12,
+					Font = Enum.Font.Code,
+					AutoButtonColor = false,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, list)
+				make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+				btn.MouseButton1Click:Connect(function()
+					IGNORE.set(plr, not IGNORE.has(plr))
+					CONFIG.IgnoreList = IGNORE.serial()
+					if locked == plr and IGNORE.has(plr) then
+						locked = nil
+					end
+					scheduleSave()
+					ignoreRefresh(true)
+					if configRefresh then
+						pcall(configRefresh)
+					end
+				end)
+			end
+		end
+
+		clearBtn.MouseButton1Click:Connect(function()
+			IGNORE.clear()
+			CONFIG.IgnoreList = ""
+			scheduleSave()
+			ignoreRefresh(true)
+			if configRefresh then
+				pcall(configRefresh)
+			end
+		end)
+		ignoreTabBtn.MouseButton1Click:Connect(function()
+			ignoreRefresh(true)
+		end)
+		refreshControls[#refreshControls + 1] = function()
+			ignoreRefresh(true)
+		end
+		ignoreRefresh(true)
+		task.spawn(function()
+			while ignorePage and ignorePage.Parent and menuSG and menuSG.Parent do
+				task.wait(1)
+				if ignorePage.Visible then
+					pcall(ignoreRefresh, false)
+				end
+			end
+		end)
+	end
+	addIgnoreTab()
 	selectTab("aim")
 
 	-- drag
@@ -5364,6 +5609,7 @@ local function collectDump()
 	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
 	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " probes=", tostring(seatedDiag.probes), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
 	add("streamAlign: toggle=", tostring(CONFIG.AimStreamAlign), " samples=", tostring(streamState.samples), " dirHits=", tostring(streamState.dirHits), " armed=", tostring(streamState.samples >= 15 and streamState.dirHits >= streamState.samples * 0.8), " rewrites=", tostring(streamState.rewrites), " turnRate=", tostring(CONFIG.StreamTurnRate), " headShots=", tostring(headShots), " bodyShots=", tostring(bodyShots))
+	add("ignore: count=", tostring(IGNORE.count()), " targetIgnored=", tostring(locked ~= nil and IGNORE.has(locked)))
 	add("bind: aim=", tostring(CONFIG.AimButton and CONFIG.AimButton.Name), " menu=", tostring(CONFIG.MenuKey and CONFIG.MenuKey.Name), " mode=", tostring(CONFIG.AimMode))
 	return table.concat(L, "\n")
 end
@@ -7153,4 +7399,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v94 loaded")
+print("[hsaim] v95 loaded")
