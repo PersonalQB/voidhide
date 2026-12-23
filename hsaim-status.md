@@ -2,17 +2,17 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-22 (local `v96` unpushed; raw `main` still serves `v95`)
+Last reviewed: 2026-12-22 (`v96` pushed `7a39205`; raw `main` verified serving `v96`, sha256 matches local)
   
 ## Version / loadstring status
   
-- **Local `hsaim.lua` version: `v96`** (not pushed; print `[hsaim] v96 loaded`).
-- **GitHub `main` raw serves: `v95`** (pushed `563318c`; raw len 227189 LF-normalized, sha256 `fb9f109fa5f608df7ff5cc43bdf36716c638b55f5c46557b5dfd371bc5600ff9`). Local v96 is NOT live for the player yet — needs explicit push word.
-- **Loadstring IS up to date with local code: NO** (local v96 unpushed; raw `main` serves v95). Use `?v=95` until pushed, then bump to `?v=96`.
+- **Local `hsaim.lua` version: `v96`** (pushed `7a39205`; raw `main` verified serving v96; print `[hsaim] v96 loaded`).
+- **GitHub `main` raw serves: `v96`** (pushed `7a39205`; raw len 229615 LF-normalized, sha256 `33d61bb62be35b7eda03d40fc39cf2c40a62feb6fdc8692ce2776e1ab18db8b0`; split p1=114750 p2=114865 concat byte-identical to raw `main`, sha256 matches local LF-normalized).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v96). Use `?v=96`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=95"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=96"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=95") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=95"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=96") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=96"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
 > **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
@@ -65,14 +65,15 @@ print(f, err)
 
 ## Current task (open)
 
-**v96 (local only, unpushed; `luau-compile` O0/O1/O2 exit 0) — dead targets for silent aim + dead ESP display, respawn/reset safe.**
+**v96 (pushed `7a39205`; raw `main` verified serving `v96`, sha256 `33d61bb62be35b7eda03d40fc39cf2c40a62feb6fdc8692ce2776e1ab18db8b0`; split p1=114750 p2=114865 concat byte-identical; 2026-12-22) — dead targets for silent aim + dead ESP display, respawn/reset safe.**
 
 User asked: silent aim must not keep detecting dead players, ESP should just display them as dead, and respawn/reset must not break either path.
 - `isDead(char, hum)` rewritten: immediate dead on `Humanoid:GetState() == Dead` or missing `Head`/`HumanoidRootPart`; `Health <= 0` now counts as dead after a 0.12 s debounce (so a one-frame custom-health zero is not death, but a corpse with `Health = 0` and a non-Dead state is no longer targeted). Death debounce timestamps live in `hookState.deadSince`, a weak-key table keyed by character instance, so a respawned/reset character instance never inherits the old corpse timer; health restored clears the timestamp immediately. `resolve` now skips characters with no Humanoid as well as dead ones.
 - `render` clears stale death state at frame start: if `streamState.lastChar` is dead/gone, it drops `lastChar`/`lastSeen` and `locked`, so a fast respawn is a fresh engagement (reaction clock re-arms, no death-gap flicker carryover). `recentSilentHits` entries now store their target `char`; dead/gone entries are purged each frame so Fire rewrite cannot apply a dead body's redirect after respawn.
 - ESP (`updateEsp`): dead players are no longer destroyed/skipped. They stay tracked with `Name [DEAD]`, `DEAD` in the health text, empty red bar, gray highlight, and normal live styling restored as soon as they respawn/reset alive. Entry still rebuilds on `e.char ~= char`; head is re-adorned if the character swaps parts mid-reset.
 - Anticheat impact: none new (no hooks, remotes, or network args); only narrows targeting away from dead bodies and changes local ESP widgets.
-- Pending: player must say push; then regenerate `hsaim_p1.lua`/`hsaim_p2.lua`, bump loadstring `?v=96`, verify raw `main`.
+- Local verify: `luau-compile` O0/O1/O2 exit 0; pushed `7a39205`; raw `main` verified serving v96 with matching sha256 and split concat.
+- Live verify: load `?v=96`; kill a player -> silent aim stops locking the corpse (aim moves to next alive target or clears), ESP keeps the body as `Name [DEAD]` with `DEAD` text/empty red bar/gray highlight; on respawn ESP returns to live colors/bar and the first lock re-arms reaction delay (no instant snap); fast reset/respawn does not crash or reuse the old dead lock.
 
 **v95 (pushed `563318c`; raw `main` verified serving v95, sha256 `fb9f109fa5f608df7ff5cc43bdf36716c638b55f5c46557b5dfd371bc5600ff9`; split p1=113774 p2=113415 concat byte-identical; 2026-12-22) — per-player ignore list ("ignore selected people"): ignored players are skipped by aim + silent aim while other valid targets in the same ring are still picked.**
 
