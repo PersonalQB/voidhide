@@ -1,3 +1,6 @@
+				profileMsg("overwrote profile: " .. okName .. " with current settings")
+			else
+				profileMsg("not overwritten: " .. tostring(err), DIM)
 			end
 			configRefresh()
 		end)
@@ -586,6 +589,12 @@
 		return string.format("%d deg", v)
 	end)
 	addSlider("Air Gate (deg)", 0, 45, 1, "AirGate", function(v)
+		return string.format("%d deg", v)
+	end)
+	addSlider("Seat Gate (deg)", 0, 180, 5, "SeatGate", function(v)
+		if v <= 0 then
+			return "same as gate"
+		end
 		return string.format("%d deg", v)
 	end)
 	addSlider("Air Lead (st)", 0, 4, 0.1, "AirLeadClamp", function(v)
@@ -2068,13 +2077,13 @@ do
 				-- the streamed aim, which is the pattern the server flags
 				maxA = airGate
 			end
-			local seatGate = CONFIG.AirGate or 0
+			local seatGate = CONFIG.SeatGate or 0
 			if hookSeated and seatGate > 0 and (maxA <= 0 or seatGate < maxA) then
-				-- the car camera rig lags while driving and Fire can be re-based
-				-- to the car muzzle, so seated bends drift like jumps; cap them
-				-- the same way instead of letting driving use the full gate
+				-- seated bends follow the ground gate unless Seat Gate opts into
+				-- its own narrower cap; AirGate only applies to real airborne jumps
 				maxA = seatGate
 			end
+			local camGateUsed = false
 			if origLen > 0.001 then
 				local dot = (origDir.X * dx + origDir.Y * dy + origDir.Z * dz) / (origLen * dist)
 				if dot > 1 then
@@ -2107,6 +2116,7 @@ do
 					end
 					if camOk then
 						seatedDiag.camGate = seatedDiag.camGate + 1
+						camGateUsed = true
 					else
 						silentGated = silentGated + 1
 						if hookSeated then
@@ -2161,12 +2171,12 @@ do
 					target = jitterTarget(origin, target, math.tan(math.rad(missDeg)) * dist, 0.7)
 					streamState.humanMisses = streamState.humanMisses + 1
 				end
-				return target
+				return target, camGateUsed
 			end
 			if jit > 0 then
 				target = jitterTarget(origin, target, jit)
 			end
-			return target
+			return target, camGateUsed
 		end
 
 		-- Vehicle physics casts (wheel/suspension ground probes) must never be
@@ -2323,14 +2333,14 @@ do
 			if hookSeated then
 				-- wheel/suspension probes are short vertical rays; a seated shot
 				-- that happens to point down is only a shot when it points at the
-				-- target inside the seated bend cap (AirGate), not just loosely
-				local sg = CONFIG.AirGate or 0
-				local ma = CONFIG.SilentMaxAngle or 0
-				if ma > 0 and (sg <= 0 or ma < sg) then
-					sg = ma
+				-- target inside the effective seated bend cap, not just loosely
+				local eff = CONFIG.SilentMaxAngle or 0
+				local sg = CONFIG.SeatGate or 0
+				if sg > 0 and (eff <= 0 or sg < eff) then
+					eff = sg
 				end
-				if sg > 0 and sg < 90 then
-					seatCos = math.cos(math.rad(sg))
+				if eff > 0 and eff < 90 then
+					seatCos = math.cos(math.rad(eff))
 				end
 			end
 			if math.abs(u.Y) > 0.9 then
@@ -2595,6 +2605,18 @@ do
 			end
 			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS + (hookSeated and SEATED_PIERCE_BONUS or 0)) or 0
 			local targetUsed, ownUsed = 0, 0
+			-- own-car bulk exclusion: skip the whole shooter shell in one cast
+			-- (never when the target rides in the same car, the target stays in
+			-- the exclusion-free character; parts list already omits own char)
+			if myVehicle and myVehicle ~= vehicle and hookState.ownVeh == myVehicle then
+				local op = hookState.ownVehParts
+				if type(op) == "table" and #op > 0 then
+					for _, p in ipairs(op) do
+						layers[#layers + 1] = p
+					end
+					silentPierced = silentPierced + #op
+				end
+			end
 			-- Car Wallbang bulk path: exclude every non-character part of the
 			-- target car in one cast. Layer-by-layer only opens SilentPierceDepth
 			-- parts, so multi-part shells ran out and handed the game a car hit
@@ -2916,9 +2938,22 @@ do
 								if okOrigin then
 									local toHit = cand.hit - a1
 									local okDir = toHit.Magnitude > 0.05
-									if okDir and hookSeated then
+									if okDir and hookSeated and not cand.camGate then
+										-- accept any bend the effective seated gate would
+										-- have accepted; a camGate-rescued redirect is exempt
+										-- because the game's own shot dir can be the car
+										-- rig direction, far from the visible crosshair
+										local eg = CONFIG.SilentMaxAngle or 0
+										local sg = CONFIG.SeatGate or 0
+										if sg > 0 and (eg <= 0 or sg < eg) then
+											eg = sg
+										end
+										local lim = 0
+										if eg > 0 and eg < 90 then
+											lim = math.cos(math.rad(eg))
+										end
 										local d = dotUnit(a2, toHit.Unit)
-										okDir = d ~= nil and d >= 0.9
+										okDir = d ~= nil and d >= lim
 									end
 									if okDir and od < bestOd then
 										bestOd, sh = od, cand
@@ -3077,7 +3112,7 @@ do
 						if hookSeated then
 							seatedDiag.shots = seatedDiag.shots + 1
 						end
-						local aim = silentAimPoint(origin, dir)
+						local aim, viaCamGate = silentAimPoint(origin, dir)
 						local nd = aim and (aim - origin) or nil
 						if nd and nd.Magnitude > 0.01 then
 							if hookSeated then
@@ -3104,7 +3139,7 @@ do
 							if inst and silentChar and safeCall(inst, "IsDescendantOf", silentChar) then
 								silentHits = silentHits + 1
 								local hitNow = os.clock()
-								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow }
+								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow, camGate = viaCamGate == true }
 								if #recentSilentHits > 8 then
 									table.remove(recentSilentHits, 1)
 								end
@@ -3467,4 +3502,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v93 loaded")
+print("[hsaim] v94 loaded")

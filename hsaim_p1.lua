@@ -53,6 +53,7 @@ local CONFIG = {
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
 	AirGate = 12, -- degrees: max redirect bend while shooter or target is airborne
+	SeatGate = 0, -- degrees: seated/in-vehicle redirect bend cap (0 = same as SilentMaxAngle)
 	AirLeadClamp = 1.5, -- studs: cap on prediction lead while airborne (jump arc is never led)
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	DebugShots = false, -- draw shot ray line + damage dealt on screen
@@ -116,6 +117,7 @@ local CONFIG_RANGES = {
 	HeadRatio = { 0, 100 },
 	StreamTurnRate = { 100, 2000 },
 	AirGate = { 0, 45 },
+	SeatGate = { 0, 180 },
 	AirLeadClamp = { 0, 4 },
 }
 
@@ -580,6 +582,7 @@ function PROFILES.rageMap()
 		HeadRatio = "100",
 		AimStreamAlign = "false",
 		AirGate = "45",
+		SeatGate = "0",
 		AirLeadClamp = "4",
 		StealthV80 = "true",
 	}
@@ -1285,14 +1288,14 @@ local function isCharacterAirborne(char, hum)
 	if not char then
 		return false
 	end
+	local seated = false
 	if hum then
 		-- a seated Humanoid always reports FloorMaterial Air (vehicle physics),
-		-- so ignore only that signal while seated; real vertical car velocity
-		-- still counts through the root check below
+		-- so ignore only that signal while seated
 		local okSeat, sit, sp = pcall(function()
 			return hum.Sit, hum.SeatPart
 		end)
-		local seated = okSeat and (sit or sp ~= nil)
+		seated = okSeat and (sit or sp ~= nil)
 		if not seated then
 			local ok, fm = pcall(function()
 				return hum.FloorMaterial
@@ -1301,6 +1304,13 @@ local function isCharacterAirborne(char, hum)
 				return true
 			end
 		end
+	end
+	if seated then
+		-- a vehicle's welded character reports the car's AssemblyLinearVelocity,
+		-- so curbs/slopes/bumps look like a jump arc; vehicle motion is coherent
+		-- (never the sign-flipping jump arc the air gate exists for), so a
+		-- seated character is never treated as airborne
+		return false
 	end
 	local root = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
 	if root then
@@ -2841,6 +2851,31 @@ local function render(dt)
 	-- refresh own seat/car before target resolution: resolve() wall-check
 	-- excludes the shooter's own vehicle through hookOwnVehicle
 	hookOwnVehicle = refreshHookVehicle()
+	-- cache the shooter's own car shell (non-character parts) so a seated
+	-- redirect can exclude the whole own vehicle in one cast instead of
+	-- peeling it one part per cast and running out of budget on big cars
+	if hookOwnVehicle and myChar then
+		if hookState.ownVeh ~= hookOwnVehicle or hookState.ownVehChar ~= myChar then
+			local ownParts = {}
+			local okOwn, ownDesc = pcall(function()
+				return hookOwnVehicle:GetDescendants()
+			end)
+			if okOwn and ownDesc then
+				for _, d in ipairs(ownDesc) do
+					if d:IsA("BasePart") and not d:IsDescendantOf(myChar) then
+						ownParts[#ownParts + 1] = d
+					end
+				end
+			end
+			hookState.ownVeh = hookOwnVehicle
+			hookState.ownVehChar = myChar
+			hookState.ownVehParts = ownParts
+		end
+	else
+		hookState.ownVeh = nil
+		hookState.ownVehChar = nil
+		hookState.ownVehParts = nil
+	end
 
 	local centerMode = isCenterMode()
 	local ref = referencePoint(cam, centerMode)
@@ -3614,6 +3649,3 @@ local function buildMenu()
 		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
 			local okName, err = PROFILES.override()
 			if okName then
-				profileMsg("overwrote profile: " .. okName .. " with current settings")
-			else
-				profileMsg("not overwritten: " .. tostring(err), DIM)
