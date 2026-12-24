@@ -3928,3 +3928,6 @@ local function buildMenu()
 			configRefresh()
 		end)
 		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
+			local raw = type(importBox.Text) == "string" and importBox.Text or ""
+			raw = raw:gsub("^%s+", "")
+			if not raw:match("^hsaim_config v2") then

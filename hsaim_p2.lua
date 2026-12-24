@@ -1,6 +1,3 @@
-			local raw = type(importBox.Text) == "string" and importBox.Text or ""
-			raw = raw:gsub("^%s+", "")
-			if not raw:match("^hsaim_config v2") then
 				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
 				return
 			end
@@ -2830,12 +2827,11 @@ do
 		-- world (third-person camera outside the roof). It gets its own layer
 		-- budget so it cannot starve the target vehicle's depth and silently
 		-- drop the redirect on the first roof/window part.
-		-- Seated ghost shots: the client can peel its own car shell to reach a
-		-- target, but the server's trajectory still runs into that shell (or
-		-- its hit claim disagrees with its own ray), so the bullet vanishes and
-		-- only the ammo is spent. Never redirect through the shooter's own
-		-- vehicle: a hit on the own car aborts the redirect and hands the
-		-- game's raw ray back (second return value = ownBlocked).
+		local OWN_PIERCE_BONUS = 3
+		local SEATED_PIERCE_BONUS = 6
+		-- Own-car shell stays peelable: aborting on it handed every seated shot
+		-- back raw, so silent aim stopped redirecting. Ghost shots came from a
+		-- Fire rewrite onto a stale/unrelated ray, handled by fireHitMatches.
 		local function pierce(self, origin, dir, params, char, vehicle, hum, myVehicle)
 			local layers = {}
 			local last = nil
@@ -2859,7 +2855,27 @@ do
 					end
 				end
 			end
-			local targetUsed = 0
+			local ownDepth = myVehicle and (depth + OWN_PIERCE_BONUS + (hookSeated and SEATED_PIERCE_BONUS or 0)) or 0
+			local targetUsed, ownUsed = 0, 0
+			-- own-car bulk exclusion: skip the whole shooter shell in one cast
+			-- (never when the target rides in the same car, the target stays in
+			-- the exclusion-free character; parts list already omits own char)
+			if myVehicle and myVehicle ~= vehicle and hookState.ownVeh == myVehicle then
+				local op = hookState.ownVehParts
+				if type(op) == "table" and #op > 0 then
+					local added = 0
+					for _, p in ipairs(op) do
+						-- the window-first target must stay hittable so the shot
+						-- actually breaks the shooter's own glass instead of
+						-- skipping it via the bulk exclusion
+						if p ~= hookState.windowPart then
+							layers[#layers + 1] = p
+							added = added + 1
+						end
+					end
+					silentPierced = silentPierced + added
+				end
+			end
 			-- Car Wallbang bulk path: exclude every non-character part of the
 			-- target car in one cast. Layer-by-layer only opens SilentPierceDepth
 			-- parts, so multi-part shells ran out and handed the game a car hit
@@ -2872,7 +2888,7 @@ do
 				end
 			end
 			local bulkActive, bulkAnchor = false, nil
-			local maxSteps = depth
+			local maxSteps = depth + ownDepth
 			local steps = 0
 			while steps < maxSteps do
 				steps = steps + 1
@@ -2902,11 +2918,11 @@ do
 				if char and safeCall(inst, "IsDescendantOf", char) then
 					return res -- that is the target, shot lands
 				end
-				-- own car parts abort the redirect: peeling the shooter's own
-				-- shell is invisible to the server and produced ghost shots
-				local ownPart = false
+				-- own car parts are tested first: a seated shooter's own shell
+				-- spends the extra budget, never the target vehicle's depth
+				local blocker, ownPart = nil, false
 				if myVehicle and safeCall(inst, "IsDescendantOf", myVehicle) then
-					ownPart = true
+					blocker, ownPart = inst, true
 				elseif hookSeated and hookSeatPart and char then
 					-- own car parts not under the resolved model (split/folder rig):
 					-- compare the model the blocker belongs to with the seat's car
@@ -2914,17 +2930,13 @@ do
 					if seatModel and seatModel ~= char and seatModel ~= Workspace then
 						local im = safeCall(inst, "FindFirstAncestorOfClass", "Model")
 						if im == seatModel and not safeCall(inst, "IsDescendantOf", char) then
-							ownPart = true
+							blocker, ownPart = inst, true
 						end
 					end
 				end
-				if ownPart then
-					return res, true
-				end
-				local blocker = nil
-				if vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
+				if not blocker and vehicle and safeCall(inst, "IsDescendantOf", vehicle) then
 					blocker = inst
-				elseif char and hum and not vehicle and res.Position and silentPos
+				elseif not blocker and char and hum and not vehicle and res.Position and silentPos
 					and (res.Position - silentPos).Magnitude <= 24 then
 					-- only worth a descendant sweep when the hit is right next to
 					-- the target (a car shell), not on some distant wall
@@ -2944,7 +2956,7 @@ do
 					end
 					return res -- real obstruction, not part of the target's car
 				end
-				if bulkParts and not bulkActive and vehicle
+				if not ownPart and bulkParts and not bulkActive and vehicle
 					and safeCall(inst, "IsDescendantOf", vehicle) then
 					for _, p in ipairs(bulkParts) do
 						layers[#layers + 1] = p
@@ -2955,10 +2967,17 @@ do
 					silentPierced = silentPierced + #bulkParts
 					maxSteps = maxSteps + 1
 				else
-					if targetUsed >= depth then
-						return res
+					if ownPart then
+						if ownUsed >= ownDepth then
+							return res
+						end
+						ownUsed = ownUsed + 1
+					else
+						if targetUsed >= depth then
+							return res
+						end
+						targetUsed = targetUsed + 1
 					end
-					targetUsed = targetUsed + 1
 					layers[#layers + 1] = blocker
 					silentPierced = silentPierced + 1
 				end
@@ -3346,23 +3365,7 @@ do
 						local nd = aim and (aim - origin) or nil
 						if nd and nd.Magnitude > 0.01 then
 							local vehicle = silentVehicle or (silentChar and learnedVehicle[silentChar]) or nil
-							local res, ownBlocked = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, hookOwnVehicle)
-							if ownBlocked then
-								-- the redirected line runs through the shooter's own
-								-- car: never peel it (server sees that shell, so the
-								-- bullet would ghost while ammo is spent). Play the
-								-- game's own raw shot instead.
-								seatedDiag.ownBlocked = seatedDiag.ownBlocked + 1
-								if hookSeated then
-									seatedDiag.reason = "own-car"
-								end
-								local own = oldNamecall(self, ...)
-								if CONFIG.DebugShots and own then
-									bufferShot(origin, dir, own.Position, own.Instance)
-									commitRayIfPendingFire()
-								end
-								return own
-							end
+							local res = pierce(self, origin, nd, params, silentChar, vehicle, silentHum, hookOwnVehicle)
 							if res == nil then
 								-- the redirected shot found nothing the game can use
 								-- (sky, no shell to pierce): hand its own shot back
@@ -3765,4 +3768,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v99 loaded")
+print("[hsaim] v100 loaded")
