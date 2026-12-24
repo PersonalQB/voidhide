@@ -2,17 +2,17 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-23 (`v97` pushed `fd1292a`; raw `main` verified serving `v97`, sha256 matches local)
+Last reviewed: 2026-12-23 (`v98` LOCAL fix; raw `main` still serves broken `v97` at `fd1292a`)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v97` (pushed `fd1292a`; print `[hsaim] v97 loaded`; LF-normalized 237794 bytes, sha256 `fb0e6f6228f21e7dc098fc23d2a6982b44243b264bf74cd05773aa7610d8b589`; split p1=118907 p2=118887 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
-- **GitHub `main` raw serves: `v97`** (pushed `fd1292a`; raw `main` verified serving `v97`, len 237794, sha256 `fb0e6f6228f21e7dc098fc23d2a6982b44243b264bf74cd05773aa7610d8b589`; split p1=118907 p2=118887 concat byte-identical to raw `main`, sha256 matches local LF-normalized).
-- **Loadstring IS up to date with local code: YES** (raw `main` serves v97). Use `?v=97`.
-- Primary loadstring (single fetch; real Luau compiler accepts the whole file):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=97"))()`
-- Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=97") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=97"))()`
+- **Local `hsaim.lua` version: `v98` (LOCAL, not pushed; print `[hsaim] v98 loaded`; LF-normalized 237599 bytes, sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; split p1=118852 p2=118747 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **GitHub `main` raw serves: `v97`** (pushed `fd1292a`; reports no redirects/hits in vehicle). Pushing v98 requires the user's explicit word.
+- **Loadstring IS up to date with local code: NO** (raw `main` still serves broken `v97`). Do NOT use `?v=97`; load local `hsaim.lua` until v98 is pushed.
+- Primary loadstring (single fetch; real Luau compiler accepts the whole file), once v98 is pushed:
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=98"))()`
+- Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`), once v98 is pushed:
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=98") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=98"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
 > **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
@@ -64,6 +64,14 @@ print(f, err)
 - **Single file works now:** after the missing `end` fix, `luau-compile` accepts the full 182KB `hsaim.lua` as one file (O1 bytecode 290840 bytes). The single-file loadstring is primary; the two-part split is only a fallback for executors that actually cap `HttpGet` response size.
 
 ## Current task (open)
+
+**v98 (LOCAL, not pushed; 2026-12-23) — v97 regression fix: silent aim stopped redirecting/hitting.**
+
+Live v97 dump: `silent: shots=102 hits=0 pierced=2232 rewrites=0`, `seatdiag: shots=98 redirects=72 hits=0 fires=3 rewrites=0`, `seat: seated=false` at dump after a seated session (2232 = 72 redirects x 31 own-car bulk parts). Every redirected seated shot reached the target car shell, then v97's new hard abort `if not ownPart and not CONFIG.CarWallbang then return nil end` in `pierce` discarded the redirect and handed the game's own crosshair shot back (CarWallbang defaults false). Fixes:
+- **Removed the hard abort in `pierce`**: target-car parts are peeled layer-by-layer again up to `SilentPierceDepth` exactly like v96, so exposed/seated/behind-glass targets redirect and hit again. Window-first path kept (`windowPart` hit returns untouched); `CarWallbang` off still does not bulk-pierce the whole car.
+- **`hookSeated` forward-declared** before `resolve`: v97 used it in `resolve` lead code before its `local` declaration, so it read a nil global and seated shooters never got `VehicleLead` unless the target itself was seated.
+- **Glass attempt counting**: each redirected raycast into `windowPart` now increments `hookState.windowHits`, so a window that never breaks is blacklisted after 3 shots even when the game does not fire through a matching `Fire` remote.
+- Verify: `luau-compile` O0/O1/O2 exit 0; split regenerated p1=118852 p2=118747 byte-identical; LF sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`.
 
 **v97 (pushed `fd1292a`; raw `main` verified serving `v97`, sha256 `fb0e6f6228f21e7dc098fc23d2a6982b44243b264bf74cd05773aa7610d8b589`; split p1=118907 p2=118887 concat byte-identical; 2026-12-23) — in-vehicle silent-aim quality/blatancy without adding server-visible surface.**
 

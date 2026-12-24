@@ -1367,6 +1367,7 @@ local function vehicleFromHit(hitInst, char, hum)
 end
 
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
+local hookSeated = false -- declared before resolve so seated lead reads the live flag
 
 -- True while the character is jumping / falling. FloorMaterial catches the
 -- whole arc (including the apex, where vertical velocity crosses zero) and the
@@ -1579,7 +1580,6 @@ local streamState = {
 	humanMisses = 0, -- deliberate spread misses added by SilentAccuracy while Humanize is on
 }
 local silentCarSkip = false
-local hookSeated = false -- local player is sitting in a seat; refreshed in render
 local hookSeatPart = nil -- the Seat/base part the local player sits on (hook-safe cached)
 -- Seated-shooter diagnostics for F8: rays = workspace Raycasts seen while
 -- seated, shots = passed looksLikeShot, redirects = got a silent aim point,
@@ -6863,14 +6863,6 @@ do
 					end
 					return res -- real obstruction, not part of the target's car
 				end
-				if not ownPart and not CONFIG.CarWallbang then
-					-- Car Wallbang OFF: never open a target-car part. A redirect
-					-- that reaches the shell here has no reproducible line (the
-					-- exposure ray used a different point, or vehicle lead moved
-					-- the point behind a pillar/window frame). Return nil so the
-					-- caller hands the game's own shot back untouched.
-					return nil
-				end
 				if not ownPart and bulkParts and not bulkActive and vehicle
 					and safeCall(inst, "IsDescendantOf", vehicle) then
 					for _, p in ipairs(bulkParts) do
@@ -7322,6 +7314,9 @@ do
 								if #recentSilentHits > 8 then
 									table.remove(recentSilentHits, 1)
 								end
+								-- count every redirected shot into the glass so a window that
+								-- never breaks is blacklisted even when Fire is not seen
+								hookState.windowHits = (hookState.windowHits or 0) + 1
 								if hookSeated then
 									seatedDiag.reason = "glass"
 									seatedDiag.detail = tostring(inst.Name)
@@ -7680,4 +7675,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v97 loaded")
+print("[hsaim] v98 loaded")

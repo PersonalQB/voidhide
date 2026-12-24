@@ -1367,6 +1367,7 @@ local function vehicleFromHit(hitInst, char, hum)
 end
 
 local hookOwnVehicle = nil -- refreshed in render; the namecall hook must not look it up itself
+local hookSeated = false -- declared before resolve so seated lead reads the live flag
 
 -- True while the character is jumping / falling. FloorMaterial catches the
 -- whole arc (including the apex, where vertical velocity crosses zero) and the
@@ -1579,7 +1580,6 @@ local streamState = {
 	humanMisses = 0, -- deliberate spread misses added by SilentAccuracy while Humanize is on
 }
 local silentCarSkip = false
-local hookSeated = false -- local player is sitting in a seat; refreshed in render
 local hookSeatPart = nil -- the Seat/base part the local player sits on (hook-safe cached)
 -- Seated-shooter diagnostics for F8: rays = workspace Raycasts seen while
 -- seated, shots = passed looksLikeShot, redirects = got a silent aim point,
@@ -3918,6 +3918,4 @@ local function buildMenu()
 			configRefresh()
 		end)
 		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
-			local okName, err = PROFILES.remove()
-			if okName then
 		
