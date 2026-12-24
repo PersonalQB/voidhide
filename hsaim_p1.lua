@@ -1272,7 +1272,78 @@ local function vehicleOf(char, hum)
 	return nil
 end
 
--- Returns a clone of the game's RaycastParams with the target's vehicle added
+-- RaycastParams has no Clone member on this client (calling params:Clone() or
+-- params.Clone() throws "Clone is not a valid member of RaycastParams"), so
+-- copy the fields into a fresh object instead. pcall per property keeps older
+-- clients happy when a newer field is missing.
+local function cloneRaycastParams(params)
+	if not params then
+		return nil
+	end
+	local okNew, copy = pcall(function()
+		return RaycastParams.new()
+	end)
+	if not okNew or not copy then
+		return nil
+	end
+	local okType, ft = pcall(function()
+		return params.FilterType
+	end)
+	if okType and ft ~= nil then
+		pcall(function()
+			copy.FilterType = ft
+		end)
+	end
+	local okList, existing = pcall(function()
+		return params.FilterDescendantsInstances
+	end)
+	if okList and type(existing) == "table" then
+		local list = {}
+		for _, inst in ipairs(existing) do
+			if typeof(inst) == "Instance" then
+				list[#list + 1] = inst
+			end
+		end
+		pcall(function()
+			copy.FilterDescendantsInstances = list
+		end)
+	end
+	local okWater, water = pcall(function()
+		return params.IgnoreWater
+	end)
+	if okWater and water ~= nil then
+		pcall(function()
+			copy.IgnoreWater = water
+		end)
+	end
+	local okColl, coll = pcall(function()
+		return params.CollisionGroup
+	end)
+	if okColl and coll ~= nil then
+		pcall(function()
+			copy.CollisionGroup = coll
+		end)
+	end
+	local okResp, resp = pcall(function()
+		return params.RespectCanCollide
+	end)
+	if okResp and resp ~= nil then
+		pcall(function()
+			copy.RespectCanCollide = resp
+		end)
+	end
+	local okBrute, brute = pcall(function()
+		return params.BruteForceAllSlow
+	end)
+	if okBrute and brute ~= nil then
+		pcall(function()
+			copy.BruteForceAllSlow = brute
+		end)
+	end
+	return copy
+end
+
+-- Returns a copy of the game's RaycastParams with the target's vehicle added
 -- to the exclude list, or the original params when there is nothing to exclude.
 -- If the character is parented inside the vehicle model, exclude its parts
 -- individually so the target itself stays hittable.
@@ -1280,10 +1351,8 @@ local function excludeVehicle(params, vehicle, char)
 	if not vehicle or not params then
 		return params
 	end
-	local okClone, copy = pcall(function()
-		return params:Clone()
-	end)
-	if not okClone or not copy then
+	local copy = cloneRaycastParams(params)
+	if not copy then
 		return params
 	end
 	local okType, ft = pcall(function()
@@ -3915,19 +3984,3 @@ local function buildMenu()
 				profileMsg("overwrote profile: " .. okName .. " with current settings")
 			else
 				profileMsg("not overwritten: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
-			local okName, err = PROFILES.remove()
-			if okName then
-				profileMsg("deleted profile: " .. okName)
-			else
-				profileMsg("not deleted: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
-			local raw = type(importBox.Text) == "string" and importBox.Text or ""
-			raw = raw:gsub("^%s+", "")
-			if not raw:match("^hsaim_config v2") then

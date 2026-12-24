@@ -6,9 +6,9 @@ Last reviewed: 2026-12-23 (`v100` pushed `65748d3`; raw `main` verified serving 
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v100` (pushed `65748d3`; print `[hsaim] v100 loaded`; LF-normalized 238854 bytes, sha256 `321aaa9699b55196a26ea5f3930cfcfbec560f123b31d65c5b5165f664afd7f4`; split p1=119376 p2=119478 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **Local `hsaim.lua` version: `v101` (NOT pushed; local only, raw `main` still serves `v100`).**
 - **GitHub `main` raw serves: `v100`** (pushed `65748d3`; raw `main` verified serving `v100`, len 238854, sha256 `321aaa9699b55196a26ea5f3930cfcfbec560f123b31d65c5b5165f664afd7f4`; split concat byte-identical to raw `main`, sha256 matches local LF-normalized).
-- **Loadstring IS up to date with local code: YES** (raw `main` serves v100). Use `?v=100`.
+- **Loadstring IS up to date with local code: NO — user must say push to publish v101; for local testing load `hsaim.lua` directly.** Current raw loadstring still returns v100 (`?v=100`).
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=99"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -64,6 +64,16 @@ print(f, err)
 - **Single file works now:** after the missing `end` fix, `luau-compile` accepts the full 182KB `hsaim.lua` as one file (O1 bytecode 290840 bytes). The single-file loadstring is primary; the two-part split is only a fallback for executors that actually cap `HttpGet` response size.
 
 ## Current task (open)
+
+**v101 (LOCAL ready to push; raw `main` still serves v100; 2026-12-23) — seated/in-vehicle ghost bullets + console spam `Clone is not a valid member of RaycastParams`.**
+- Root causes (both tied to the same Clone problem):
+  1. `hookmetamethod(game, "__namecall")` intercepts method calls on every datatype, not just Instances. The game's own `RaycastParams:Clone()` inside Hitbox/CameraController raycasts was forwarded to `oldNamecall` (the Instance dispatcher), which throws `Clone is not a valid member of RaycastParams` every render step (`Hitbox:98 -> CameraController:294 -> CameraController:612 -> FrameProf:64`). That error aborted the game's own aim/wall raycasts while seated, producing ghost shots that spent ammo with no bullet.
+  2. `paramsWith` (inside `pierce`) and `excludeVehicle` tried to clone the game's `RaycastParams` through the same broken path. With no copied params, every seated redirect lost its own-car exclusion and `pierce` aborted on the first layer, handing the game's raw ray back instead of the redirected one.
+- Fix:
+  - `namecallHook` now early-returns for any `typeof(self) ~= "Instance"`: fetches the real datatype method via `self[method]` (inside pcall) and calls it as a plain function `fn(self, ...)`, never through `oldNamecall`. Instance behavior is unchanged.
+  - Added `cloneRaycastParams(params)`: creates `RaycastParams.new()` and copies `FilterType`, `FilterDescendantsInstances`, `IgnoreWater`, `CollisionGroup`, `RespectCanCollide`, `BruteForceAllSlow` field by field with per-field `pcall`, no `Clone` at all. Both `excludeVehicle` and `paramsWith` use it; `paramsWith` still returns nil for Include filters and appends extra exclusions.
+- Anticheat impact: none new — restores the intended v100 own-car peel/Fire-rewrite surface, no new hooks/remotes/instances/network args; removes a loud render-step console error that itself was a detection/visibility risk.
+- Local verify: `luau-compile` O0/O1/O2 exit 0; LF bytes 240940, sha256 `f8cd2f5bc2d73f3a236c9dc634a36def7a635bceaf6355ba57e151f5e03b8dca`; split p1=120482 p2=120458, concat byte-identical. Pushed `v101`: commit/raw `main` verified serving v101. Live test `?v=101`: sit in a car, shoot a visible target — no `Clone is not a valid member` console errors, bullets/tracers/damage land, F8 `seatdiag: redirects=/hits=/rewrites=` climb and `ownBlocked` stays low; on-foot unchanged.
 
 **v100 (pushed `65748d3`; raw verified; 2026-12-23) — seated silent aim stopped curving after v99 (shots looked normal).**
 

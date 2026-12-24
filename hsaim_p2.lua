@@ -1,3 +1,19 @@
+			end
+			configRefresh()
+		end)
+		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
+			local okName, err = PROFILES.remove()
+			if okName then
+				profileMsg("deleted profile: " .. okName)
+			else
+				profileMsg("not deleted: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
+			local raw = type(importBox.Text) == "string" and importBox.Text or ""
+			raw = raw:gsub("^%s+", "")
+			if not raw:match("^hsaim_config v2") then
 				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
 				return
 			end
@@ -2668,25 +2684,18 @@ do
 			return dx * dx + dy * dy <= 160 * 160
 		end
 
-		-- Clone of the game's params with extra instances excluded. Returns nil
+		-- Copy of the game's params with extra instances excluded. Returns nil
 		-- when the params are an include list (nothing to append to) or cannot
-		-- be cloned, so callers can fall back instead of guessing.
+		-- be copied, so callers can fall back instead of guessing.
 		local function paramsWith(params, extra)
 			if not params or #extra == 0 then
 				return params
 			end
-			-- Dot-call, never params:Clone(): a namecall on this datatype inside
-			-- the hook still overwrites the thread's namecall method that
-			-- oldNamecall reads, corrupting the forwarded Workspace:Raycast.
-			-- safeCall uses the game metatable's __index, which only indexes
-			-- Instances, so it returned nil for RaycastParams and piercing
-			-- silently died on the first blocker (own car roof/window).
-			local okClone, copy = pcall(function()
-				return params.Clone(params)
-			end)
-			if not okClone then
-				copy = safeCall(params, "Clone")
-			end
+			-- RaycastParams has no Clone member on this client, and a namecall
+			-- on this datatype inside the hook would overwrite the thread's
+			-- namecall method that oldNamecall reads. cloneRaycastParams builds
+			-- a fresh RaycastParams field by field with no namecall at all.
+			local copy = cloneRaycastParams(params)
 			if not copy then
 				return nil
 			end
@@ -3108,6 +3117,21 @@ do
 				return oldNamecall(self, ...)
 			end
 			local method = getnamecallmethod()
+			-- hookmetamethod(game, "__namecall") intercepts method calls on EVERY
+			-- datatype, not just Instances. Forwarding a datatype call such as
+			-- RaycastParams:Clone() to oldNamecall (the Instance namecall) throws
+			-- "Clone is not a valid member of RaycastParams" in the GAME's own
+			-- Hitbox/CameraController raycasts. Resolve the method via __index and
+			-- call it as a plain function so the game's datatype calls keep working.
+			if typeof(self) ~= "Instance" then
+				local okGet, fn = pcall(function()
+					return self[method]
+				end)
+				if okGet and type(fn) == "function" then
+					return fn(self, ...)
+				end
+				return oldNamecall(self, ...)
+			end
 			-- fromCameraModule() runs debug.info up to 6 levels deep. It used to run
 			-- on EVERY namecall in the game; now each branch calls it only for the
 			-- methods the camera-collision skip actually applies to (Raycast,
@@ -3768,4 +3792,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v100 loaded")
+print("[hsaim] v101 loaded")
