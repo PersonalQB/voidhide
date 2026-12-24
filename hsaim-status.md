@@ -6,9 +6,9 @@ Last reviewed: 2026-12-23 (`v100` pushed `65748d3`; raw `main` verified serving 
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v101` (NOT pushed; local only, raw `main` still serves `v100`).**
-- **GitHub `main` raw serves: `v100`** (pushed `65748d3`; raw `main` verified serving `v100`, len 238854, sha256 `321aaa9699b55196a26ea5f3930cfcfbec560f123b31d65c5b5165f664afd7f4`; split concat byte-identical to raw `main`, sha256 matches local LF-normalized).
-- **Loadstring IS up to date with local code: NO — user must say push to publish v101; for local testing load `hsaim.lua` directly.** Current raw loadstring still returns v100 (`?v=100`).
+- **Local `hsaim.lua` version: `v101` (pushed `ef94613`; print `[hsaim] v101 loaded`; LF bytes 240940, sha256 `f8cd2f5bc2d73f3a236c9dc634a36def7a635bceaf6355ba57e151f5e03b8dca`; split p1=120482 p2=120458 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **GitHub `main` raw serves: `v101`** (pushed `ef94613`; raw `main` verified serving `v101`, len 240940, sha256 `f8cd2f5bc2d73f3a236c9dc634a36def7a635bceaf6355ba57e151f5e03b8dca`; split concat byte-identical to raw `main`, sha256 matches local LF-normalized).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v101). Use `?v=101`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=99"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -65,7 +65,7 @@ print(f, err)
 
 ## Current task (open)
 
-**v101 (LOCAL ready to push; raw `main` still serves v100; 2026-12-23) — seated/in-vehicle ghost bullets + console spam `Clone is not a valid member of RaycastParams`.**
+**v101 (pushed `ef94613`; raw verified serving v101; 2026-12-23) — seated/in-vehicle ghost bullets + console spam `Clone is not a valid member of RaycastParams`.**
 - Root causes (both tied to the same Clone problem):
   1. `hookmetamethod(game, "__namecall")` intercepts method calls on every datatype, not just Instances. The game's own `RaycastParams:Clone()` inside Hitbox/CameraController raycasts was forwarded to `oldNamecall` (the Instance dispatcher), which throws `Clone is not a valid member of RaycastParams` every render step (`Hitbox:98 -> CameraController:294 -> CameraController:612 -> FrameProf:64`). That error aborted the game's own aim/wall raycasts while seated, producing ghost shots that spent ammo with no bullet.
   2. `paramsWith` (inside `pierce`) and `excludeVehicle` tried to clone the game's `RaycastParams` through the same broken path. With no copied params, every seated redirect lost its own-car exclusion and `pierce` aborted on the first layer, handing the game's raw ray back instead of the redirected one.
