@@ -2,17 +2,17 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-23 (`v99` LOCAL, not pushed; raw `main` still serves `v98`)
+Last reviewed: 2026-12-23 (`v99` pushed `b390557`; raw `main` verified serving `v99`, sha256 matches local)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v99` (LOCAL only, NOT pushed; print `[hsaim] v99 loaded`; LF-normalized 238558 bytes, sha256 `d6230164a52a84c9605aed7ef34136a85fe1d7d584d7254930db837582940572`; split p1=119228 p2=119330 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
-- **GitHub `main` raw serves: `v98`** (pushed `efe72fa`; raw `main` verified serving `v98`, len 237599, sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; split p1=118852 p2=118747 concat byte-identical to raw `main`, sha256 matches local LF-normalized).
-- **Loadstring IS up to date with local code: NO** — local is v99 (seated ghost-bullet fix, unpushed); loadstring still serves v98. Use local for now; push on user's word then `?v=99`.
+- **Local `hsaim.lua` version: `v99` (pushed `b390557`; print `[hsaim] v99 loaded`; LF-normalized 238558 bytes, sha256 `d6230164a52a84c9605aed7ef34136a85fe1d7d584d7254930db837582940572`; split p1=119228 p2=119330 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **GitHub `main` raw serves: `v99`** (pushed `b390557`; raw `main` verified serving `v99`, len 238558, sha256 `d6230164a52a84c9605aed7ef34136a85fe1d7d584d7254930db837582940572`; split concat byte-identical to raw `main`, sha256 matches local LF-normalized).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v99). Use `?v=99`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=98"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=99"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
-  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=98") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=98"))()`
+  `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=99") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=99"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
 > **v84 syntax fix (why v83 failed):** v83 opened `local function installHooks()` inside the hook `do` block but never added the matching `end` before calling `installHooks()`. The file was syntactically incomplete (`Expected 'end' to close 'do' at line 4764`), so `loadstring` returned nil and execution threw `attempt to call a nil value` ? the old 200-register message was stale. v84 adds the missing `end` at line ~5787. Verified with the actual Luau compiler (`luau-compile.exe` from luau-lang/luau releases in `%TEMP%\luau-bin`): O0, O1 and O2 all compile with exit 0 (bytecode 311626 / 290840 / 405478 bytes). Do not use `lupa` Lua 5.1/LuaJIT as the only gate ? it is not Luau.
