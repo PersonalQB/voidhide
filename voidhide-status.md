@@ -6,7 +6,7 @@ Last reviewed: 2026-12-16 (menu-not-appearing / local-budget fix pass)
 
 - Current script version: **v1 (local latest, 2026-12-16)** — blink, manual blink pop, history+ping lead, snap detection, config v2, Cfg tab, local-budget menu fix. Local file is 107,522 bytes / 3,537 lines.
 - Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/voidhide.lua?v=1"))()`
-- Loadstring status: **NOT updated to the latest version.** Remote `main` still serves the older pre-blink build (86,684 bytes, no blink/history/Cfg tab/local-budget fix). Local `voidhide.lua` and `voidhide-status.md` are uncommitted and unpushed, so the loadstring stays stale until the user says to push. Config format is separately `Version = 2`.
+- Loadstring status: **pushed and verified 2026-12-23.** Commit `9420aab` on `main`; raw `main/voidhide.lua` matches local byte-for-byte (107,510 chars, SHA-256 `46D77EFEC39ECC734BA85DB657921A8F3B5F8BC34E3E16E8A2EB43559BBE58F3`). `luau-compile --null -g2 -O0` passes on the live file. Config format is separately `Version = 2`.
 
 ---
 
