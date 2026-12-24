@@ -2,16 +2,16 @@
 
 Working file: `hsaim.lua` (single file, no build step, no deps)
 Platform: Roblox LocalScript, executor context (primary target: **mobile** executor, e.g. Delta/Codex)
-Last reviewed: 2026-12-23 (`v98` LOCAL fix; raw `main` still serves broken `v97` at `fd1292a`)
+Last reviewed: 2026-12-23 (`v98` pushed `efe72fa`; raw `main` verified serving `v98`, sha256 matches local)
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v98` (LOCAL, not pushed; print `[hsaim] v98 loaded`; LF-normalized 237599 bytes, sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; split p1=118852 p2=118747 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
-- **GitHub `main` raw serves: `v97`** (pushed `fd1292a`; reports no redirects/hits in vehicle). Pushing v98 requires the user's explicit word.
-- **Loadstring IS up to date with local code: NO** (raw `main` still serves broken `v97`). Do NOT use `?v=97`; load local `hsaim.lua` until v98 is pushed.
-- Primary loadstring (single fetch; real Luau compiler accepts the whole file), once v98 is pushed:
+- **Local `hsaim.lua` version: `v98` (pushed `efe72fa`; print `[hsaim] v98 loaded`; LF-normalized 237599 bytes, sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; split p1=118852 p2=118747 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **GitHub `main` raw serves: `v98`** (pushed `efe72fa`; raw `main` verified serving `v98`, len 237599, sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; split p1=118852 p2=118747 concat byte-identical to raw `main`, sha256 matches local LF-normalized).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v98). Use `?v=98`.
+- Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=98"))()`
-- Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`), once v98 is pushed:
+- Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p1.lua?v=98") .. game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim_p2.lua?v=98"))()`
 - Parts must be regenerated from `hsaim.lua` on every push (split at a line near the halfway byte; concatenation must equal `hsaim.lua` exactly): `hsaim_p1.lua` = first half, `hsaim_p2.lua` = rest. Commit `hsaim.lua`, `hsaim-status.md`, both parts together.
 
@@ -65,13 +65,13 @@ print(f, err)
 
 ## Current task (open)
 
-**v98 (LOCAL, not pushed; 2026-12-23) — v97 regression fix: silent aim stopped redirecting/hitting.**
+**v98 (pushed `efe72fa`; raw `main` verified serving `v98`; 2026-12-23) — v97 regression fix: silent aim stopped redirecting/hitting.**
 
 Live v97 dump: `silent: shots=102 hits=0 pierced=2232 rewrites=0`, `seatdiag: shots=98 redirects=72 hits=0 fires=3 rewrites=0`, `seat: seated=false` at dump after a seated session (2232 = 72 redirects x 31 own-car bulk parts). Every redirected seated shot reached the target car shell, then v97's new hard abort `if not ownPart and not CONFIG.CarWallbang then return nil end` in `pierce` discarded the redirect and handed the game's own crosshair shot back (CarWallbang defaults false). Fixes:
 - **Removed the hard abort in `pierce`**: target-car parts are peeled layer-by-layer again up to `SilentPierceDepth` exactly like v96, so exposed/seated/behind-glass targets redirect and hit again. Window-first path kept (`windowPart` hit returns untouched); `CarWallbang` off still does not bulk-pierce the whole car.
 - **`hookSeated` forward-declared** before `resolve`: v97 used it in `resolve` lead code before its `local` declaration, so it read a nil global and seated shooters never got `VehicleLead` unless the target itself was seated.
 - **Glass attempt counting**: each redirected raycast into `windowPart` now increments `hookState.windowHits`, so a window that never breaks is blacklisted after 3 shots even when the game does not fire through a matching `Fire` remote.
-- Verify: `luau-compile` O0/O1/O2 exit 0; split regenerated p1=118852 p2=118747 byte-identical; LF sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`.
+- Verify: `luau-compile` O0/O1/O2 exit 0; split regenerated p1=118852 p2=118747 byte-identical; LF sha256 `f8618948a52d9b83db91c4aec4f02e63ebbb770abfa08d95bca322a516eb8b8b`; pushed `efe72fa`; raw `main` verified serving v98 (byte-identical, split concat byte-identical).
 
 **v97 (pushed `fd1292a`; raw `main` verified serving `v97`, sha256 `fb0e6f6228f21e7dc098fc23d2a6982b44243b264bf74cd05773aa7610d8b589`; split p1=118907 p2=118887 concat byte-identical; 2026-12-23) — in-vehicle silent-aim quality/blatancy without adding server-visible surface.**
 
@@ -543,7 +543,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 ## Priority backlog (next tasks)
 
 ### Immediate
--0. **v97 (pushed `fd1292a`, raw verified) live check - in-vehicle silent aim**: load `?v=97`; sit in a car and shoot a ground target: `seatdiag:` `rewrites=` climbs with `fires=` and `reason=hit`; raise `Seat Gate (deg)` above `SilentMaxAngle` and confirm wider seated bends redirect while on-foot stays gated. Aim at an enclosed target car: `reason=glass` first, glass breaks, then `reason=hit`; a solid-shell blocker still `reason=blocker`/skipped with no wallbang. F8 `silent:` / `server: blocked=` stable. Then say push.
+-0. **v98 (pushed `efe72fa`, raw verified) live check - restore in-vehicle redirects**: load `?v=98` (do not use broken v97); sit in a car and shoot a target (ground or in a car): F8 `silent:` `shots=` should climb with `hits=` now non-zero and `seatdiag: hits=`/`rewrites=` climbing, `rewrites=` with `fires=`. Aim at an exposed target in a car: should hit; glass-first target: `reason=glass` then `reason=hit` once broken, or after 3 glass hits blacklisted. `server: blocked=` stable. Also watch for the v96 report: ghost shots with no bullet/sound/damage for 1-2 s while ammo still counts (suspect Fire/Raycast redirect desync) - if seen on v98, capture F8 right after one ghost shot.
 -0. **v95 (pushed `563318c`, raw verified) live check - ignore selected people**: load `?v=95`; RSHIFT -> `ignore`, tap a friend while an enemy is also in the aim ring -> friend row turns red `[IGNORED]`, aim/silent aim locks only the enemy; leave/rejoin keeps ignore; `clear ignore list` restores; F8 `ignore: count= targetIgnored=false`; Reload keeps list.
 -0. **v94 (pushed `2f581ff`, raw verified) live check - vehicle silent-aim performance**: load `?v=94`. (1) On ground vs a driving target: F8 `jump:` should keep `targetAir=false` while the car drives, `silent: hits=/rewrites=` and real damage land on the moving car; `seatdiag: reason=angle detail=NN>12` should no longer fire when seated unless `Seat Gate` is set below `SilentMaxAngle`; (2) seated vs ground: bends within `SilentMaxAngle` now redirect (`seatdiag: rewrites=` climbs), `camGate`-rescued shots still rewrite `Fire`; (3) seated vs another car: `pierced=` jumps by own-car part count in bulk, own car does not block the redirect; (4) `Seat Gate (deg)` slider works (0 shows `same as gate`) and persists; (5) on-foot behavior unchanged, no new console errors. Then say push.
 -0. **v93 (pushed `9ede9a9`, raw verified) live check - stealth fixes**: load `?v=93` with the legit config. F8 after a few fights: `stealth:` should show `headShots/bodyShots` near 25/75 ratio (not 50+), `silent: skipped=` should tick up on ~5% of real redirects (humanMisses) without reducing `rewrites` correlation, `telemetry: fireDir.Silent` should stay near 1.000 / `rewritten=true` on real fires, `aimstream: vec=` should now pick Track arg2 (`vec.AimCam` near 1.0 if the unit arg really tracks camera; likely stays low so `armed=false` remains correct - keep `Aim Stream Align` OFF). Confirm no new errors in console and gameplay unchanged.
