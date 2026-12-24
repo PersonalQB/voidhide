@@ -62,7 +62,8 @@ local CONFIG = {
 	VisualAim = true, -- move the real camera onto the target
 	MouseAim = true, -- drive the game's own camera with mouse deltas instead of writing Camera.CFrame
 	ESP = true, -- chams + name/health tags
-	ShowFOV = true, -- single ring: aim-gate cone when gate is active, FOV px otherwise
+	ShowFOV = true, -- FOV pixel ring (CONFIG.FOV)
+	ShowGate = true, -- extra ring showing the effective silent-aim angle limit (SeatGate/AirGate aware)
 	ShowHUD = true,
 	UnloadKey = Enum.KeyCode.End,
 	MenuKey = Enum.KeyCode.RightShift,
@@ -1082,6 +1083,23 @@ local internalRef = false
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
 local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil, windowPart = nil, windowVeh = nil, windowChar = nil, windowHits = 0, windowBlock = "none", glassBlocked = setmetatable({}, { __mode = "k" }), deadSince = setmetatable({}, { __mode = "k" }) }
+-- extra circle for the effective silent-aim angle gate (SilentMaxAngle /
+-- SeatGate / AirGate), separate from the FOV pixel ring so both show at once
+hookState.gateRing = Instance.new("Frame")
+hookState.gateRing.Name = "Gate"
+hookState.gateRing.AnchorPoint = Vector2.new(0.5, 0.5)
+hookState.gateRing.BackgroundTransparency = 1
+hookState.gateRing.BorderSizePixel = 0
+hookState.gateRing.Visible = false
+hookState.gateStroke = Instance.new("UIStroke")
+hookState.gateStroke.Color = Color3.fromRGB(255, 190, 70)
+hookState.gateStroke.Thickness = 2
+hookState.gateStroke.Transparency = 0.35
+hookState.gateStroke.Parent = hookState.gateRing
+hookState.gateCorner = Instance.new("UICorner")
+hookState.gateCorner.CornerRadius = UDim.new(0.5, 0)
+hookState.gateCorner.Parent = hookState.gateRing
+hookState.gateRing.Parent = drawGui
 
 local function realMouseLocation()
 	internalRef = true
@@ -3366,30 +3384,46 @@ local function render(dt)
 	end
 	setMouseHook(CONFIG.SilentAim)
 
-	-- One circle, positioned exactly like the old FOV ring (same FOVMode point:
-	-- center or cursor) and drawn in the hidden GUI. When the silent-aim gate is
-	-- active its radius is the SilentMaxAngle cone projected through the camera
-	-- FOV; green when the live target is inside that cone, amber otherwise.
-	-- When the gate is off (Silent Aim off / angle 0) it falls back to the plain
-	-- pixel FOV ring so the toggle still does something familiar.
+	-- FOV ring: plain pixel radius circle around the reference point.
 	if ring then
-		local maxA = CONFIG.SilentMaxAngle or 0
-		local gateOn = CONFIG.SilentAim and maxA > 0
-		local vp = cam.ViewportSize
-		local radius = CONFIG.FOV
-		if gateOn then
-			local r = gateRadiusPx(cam, maxA)
-			-- a cone near/wider than the screen has no useful circle; keep the
-			-- FOV fallback so the ring never vanishes while the toggle is on
-			if r > 4 and r < math.min(vp.X, vp.Y) * 0.5 then
-				radius = r
-			end
-		end
 		ring.Position = UDim2.fromOffset(ref.X, ref.Y)
-		ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
+		ring.Size = UDim2.fromOffset(CONFIG.FOV * 2, CONFIG.FOV * 2)
 		ring.Visible = CONFIG.ShowFOV
 		if ringStroke then
-			if gateOn then
+			ringStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
+		end
+	end
+
+	-- Extra circle for the actual silent-aim angle limit. Mirrors the hook's
+	-- effective gate: SilentMaxAngle, replaced by SeatGate when seated and >0,
+	-- then tightened by AirGate while either side is airborne. Green when the
+	-- current target sits inside the gate, amber otherwise.
+	local gRing, gStroke = hookState.gateRing, hookState.gateStroke
+	if gRing then
+		local gateDeg = CONFIG.SilentMaxAngle or 0
+		local seatGate = CONFIG.SeatGate or 0
+		if hookSeated and seatGate > 0 then
+			gateDeg = seatGate
+		end
+		local airGate = CONFIG.AirGate or 0
+		if streamState.air and airGate > 0 and (gateDeg <= 0 or airGate < gateDeg) then
+			gateDeg = airGate
+		end
+		local showGate = CONFIG.ShowGate and CONFIG.SilentAim and gateDeg > 0
+		local gRadius = 0
+		if showGate then
+			local r = gateRadiusPx(cam, gateDeg)
+			local vp = cam.ViewportSize
+			local maxR = math.max(vp.X, vp.Y) * 2
+			if r > 4 and r < maxR then
+				gRadius = r
+			end
+		end
+		if showGate and gRadius > 0 then
+			gRing.Visible = true
+			gRing.Position = UDim2.fromOffset(ref.X, ref.Y)
+			gRing.Size = UDim2.fromOffset(gRadius * 2, gRadius * 2)
+			if gStroke then
 				local inGate = false
 				local aimTarget = silentPos or targetPos
 				if aimTarget then
@@ -3407,14 +3441,14 @@ local function render(dt)
 							elseif dot < -1 then
 								dot = -1
 							end
-							inGate = math.deg(math.acos(dot)) <= maxA
+							inGate = math.deg(math.acos(dot)) <= gateDeg
 						end
 					end
 				end
-				ringStroke.Color = inGate and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 190, 70)
-			else
-				ringStroke.Color = targetPart and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 255, 255)
+				gStroke.Color = inGate and Color3.fromRGB(70, 255, 130) or Color3.fromRGB(255, 190, 70)
 			end
+		else
+			gRing.Visible = false
 		end
 	end
 
@@ -4704,7 +4738,8 @@ local function buildMenu()
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
-	addToggle("Aim Gate Ring", "ShowFOV")
+	addToggle("FOV Ring", "ShowFOV")
+	addToggle("Angle Gate Ring", "ShowGate")
 	addToggle("HUD", "ShowHUD")
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
 		if not on then
@@ -7629,6 +7664,9 @@ unload = function()
 		drawGui = nil
 		ring = nil
 		ringStroke = nil
+		hookState.gateRing = nil
+		hookState.gateStroke = nil
+		hookState.gateCorner = nil
 		hudGui = nil
 	end
 	if menuSG then
@@ -7778,4 +7816,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v101 loaded")
+print("[hsaim] v102 loaded")

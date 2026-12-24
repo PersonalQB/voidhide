@@ -1,3 +1,18 @@
+			local okName, err = PROFILES.applySelected()
+			if okName then
+				applyProfileThenUi(true, okName)
+				profileMsg("loaded profile: " .. okName)
+			else
+				profileMsg("not loaded: " .. tostring(err), DIM)
+				configRefresh()
+			end
+		end)
+		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
+			local okName, err = PROFILES.override()
+			if okName then
+				profileMsg("overwrote profile: " .. okName .. " with current settings")
+			else
+				profileMsg("not overwritten: " .. tostring(err), DIM)
 			end
 			configRefresh()
 		end)
@@ -718,7 +733,8 @@
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
 	addToggle("ESP (chams + hp)", "ESP")
-	addToggle("Aim Gate Ring", "ShowFOV")
+	addToggle("FOV Ring", "ShowFOV")
+	addToggle("Angle Gate Ring", "ShowGate")
 	addToggle("HUD", "ShowHUD")
 	addToggle("Debug Shots (ray+dmg)", "DebugShots", function(on)
 		if not on then
@@ -3643,6 +3659,9 @@ unload = function()
 		drawGui = nil
 		ring = nil
 		ringStroke = nil
+		hookState.gateRing = nil
+		hookState.gateStroke = nil
+		hookState.gateCorner = nil
 		hudGui = nil
 	end
 	if menuSG then
@@ -3792,4 +3811,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v101 loaded")
+print("[hsaim] v102 loaded")
