@@ -1594,6 +1594,7 @@ local seatedDiag = {
 	rewrites = 0,
 	camGate = 0, -- seated shots the game dir gated but the camera was on target
 	probes = 0, -- own-vehicle physics rays (wheel/suspension) left untouched
+	ownBlocked = 0, -- seated redirects that would have passed through the own car (raw shot handed back)
 	reason = "none",
 	detail = "none",
 	ray = "none", -- last seated ray: origin and length
@@ -3918,4 +3919,12 @@ local function buildMenu()
 			configRefresh()
 		end)
 		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
-		
+			local okName, err = PROFILES.remove()
+			if okName then
+				profileMsg("deleted profile: " .. okName)
+			else
+				profileMsg("not deleted: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
