@@ -7,7 +7,8 @@ Last reviewed: 2026-12-23 (`v100` pushed `65748d3`; raw `main` verified serving 
 ## Version / loadstring status
 
 - **Local `hsaim.lua` version: `v102` (`print("[hsaim] v102 loaded")`; LF bytes 242301, sha256 `c85936cb5a1188a77310540fda49f7227d32c7e77e01e65c035c1013a2e0597a`; split p1=121173 p2=121128 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
-- **GitHub `main` raw serves: `v102`** (pushed now; raw `main` to be verified at same sha256).
+- **GitHub `main` raw serves: `v102`** (pushed `9dd1603`; raw `main` verified serving `v102`, len 242301, sha256 `c85936cb5a1188a77310540fda49f7227d32c7e77e01e65c035c1013a2e0597a`; split concat byte-identical to raw `main`).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v102). Use `?v=102`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=99"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -64,7 +65,7 @@ print(f, err)
 
 ## Current task (open)
 
-**v102 (pushing now; 2026-12-23) — extra on-screen circle for the effective silent-aim angle limit.**
+**v102 (pushed `9dd1603`; raw verified serving v102; 2026-12-23) — extra on-screen circle for the effective silent-aim angle limit.**
 - New persisted `CONFIG.ShowGate` (default ON) + menu toggle `Angle Gate Ring`. Existing `ShowFOV` toggle renamed `FOV Ring` and now always shows the plain `CONFIG.FOV` pixel circle (green when a target is locked, white otherwise).
 - New `hookState.gateRing`/`gateStroke` Frame in the hidden draw GUI (created after `hookState` exists, parented to `drawGui`; destroyed with it and nilled on unload). Rendered every frame at `ref` (FOVMode Center/Cursor point) with radius `gateRadiusPx(cam, effectiveGate)`: starts from `SilentMaxAngle`, takes `SeatGate` when seated and `SeatGate > 0`, then tightens to `AirGate` while `streamState.air` — exact same math as the hook's gate. Green when `silentPos or targetPos` is inside that cone from `ScreenPointToRay(ref)`, amber otherwise. Hidden when `ShowGate` off, `SilentAim` off, gate `<= 0`, or the projected radius is absurd (`>= max(vp.X,vp.Y)*2`, e.g. 90°+).
 - Anticheat impact: none — local GUI only in the hidden container; no hooks, remotes, workspace instances, or behavior changes.
