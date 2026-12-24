@@ -1,8 +1,12 @@
 # VoidHide — Project Status
 
-Working file: `voidhide.lua` (single file, ~3.2k lines, no build step, no deps)
+Working file: `voidhide.lua` (single file, ~3.5k lines, no build step, no deps)
 Platform: Roblox LocalScript (StarterPlayerScripts or executor local context)
-Last reviewed: 2026-12-15 (blink / history / panic / manual-blink / full-rage / config-tab pass)
+Last reviewed: 2026-12-16 (menu-not-appearing / local-budget fix pass)
+
+- Current script version: **v1 (local latest, 2026-12-16)** — blink, manual blink pop, history+ping lead, snap detection, config v2, Cfg tab, local-budget menu fix. Local file is 107,522 bytes / 3,537 lines.
+- Loadstring: `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/voidhide.lua?v=1"))()`
+- Loadstring status: **NOT updated to the latest version.** Remote `main` still serves the older pre-blink build (86,684 bytes, no blink/history/Cfg tab/local-budget fix). Local `voidhide.lua` and `voidhide-status.md` are uncommitted and unpushed, so the loadstring stays stale until the user says to push. Config format is separately `Version = 2`.
 
 ---
 
@@ -53,7 +57,7 @@ Menu toggle: `RightShift`. Feature toggle: configurable key (default `V`). Panic
 19. Cfg tab (wrapped in a top-level IIFE so widget locals stay out of the chunk): JSON TextBox, Export/Copy/Apply/Save File/Load File/Paste buttons, `applyFromText` applying `CONFIG_KEYS` clamps then rerunning every `state._ui` refresher plus `syncVelocityNoise`/`applyCamPolicy`/`markDirty`. Slider + mini-toggle refreshers register at construction; custom button refreshers register in the Cfg block.
 20. Auto-localize kill (`AutoLocalize = false` on all Text objects)
 21. Start: layout self-check print, initial `voidHide`, `CharacterAdded` hook, GUI reattach loop
-22. Top-level locals are at 197/200 (Luau limit): add shared state inside tables/closures, not new `local` lines in the chunk. The Cfg tab uses an IIFE for this reason; its widget locals do not count against the chunk.
+22. Luau caps a function at **200 active locals**. The chunk peaked around 199 after the config-tab pass, so Roblox/Studio/executor debug or wrapper overhead pushed it over the limit and the whole script failed to compile (no menu, no output). Fixed by putting independent sections in lexical `do ... end` blocks (log panel, position readout, HP HUD, camera park, aim/silent runtime). Peak chunk locals are now around ~145/200; verified with `luau-compile --null -g2 -O0` plus 55 dummy top-level locals. Keep new shared state in tables/closures, and wrap new self-contained sections in `do ... end` instead of adding flat top-level locals.
 
 ---
 
@@ -118,10 +122,15 @@ Menu toggle: `RightShift`. Feature toggle: configurable key (default `V`). Panic
 
 ## Priority backlog (next tasks)
 
+### Done in the menu-not-appearing / local-budget pass
+- **Root cause of the blank menu.** The config-tab pass pushed the top-level chunk to the 200-local ceiling; `luau-compile` at default settings folded constants and hid the overflow, but debug/Studio/wrapped compilation failed with `Out of local registers ... exceeded limit 200`, so the script never ran and no ScreenGui appeared. Verified by compiling at default settings and at `-g2 -O0`; the old file failed after only 2 extra dummy locals.
+- **Self-contained sections scoped in `do ... end`.** Log panel widgets (`logPanel`..`logDragOffset`, `refreshDebug` now registers itself in `state._ui` inside its block and was removed from the Cfg refresher list), position readout widgets/updater, the entire HP HUD (colors, widgets, health readers, probe, loop), camera-park state/helpers (only `camera` and `camFrozenPos` stay outer for panic/aim), and aim/silent runtime helpers now free their locals when the block ends.
+- **Verified files unchanged in behavior.** `luau-analyze` reports no new unknown globals, a mocked top-level run reaches `[VoidHide] ui ready`, and `luau-compile --null -g2 -O0` passes with 55 dummy top-level locals of headroom.
+
 ### Done in the config-tab pass
 - **Cfg tab with JSON text box.** `Cfg` tab added to the header (Main/Rage/Aim/Cfg). `Export` writes the live persisted config (same `CONFIG_KEYS` + `Keybind` + `Version = 2` shape the file loader reads) into the TextBox; `Copy` puts the box text on the clipboard; `Paste` reads the clipboard when the executor exposes `getclipboard`/`readclipboard`; `Apply` parses the box JSON, clamps it against `CONFIG_KEYS` (NaN reject, part whitelist, `Enum.KeyCode` validation), then reruns every widget refresher so sliders/toggles/labels snap to the imported state and calls `markDirty`; `Save File`/`Load File` write/read `VoidHide_config.json`. Pasted JSON cannot arm `Enabled`/`AimOn`/`SilentOn` (not in `CONFIG_KEYS`).
 - **Widget refresh registry.** `state._ui` (never saved) collects refresh closures: `makeSlider` now takes a state key instead of a value snapshot and registers its own refresher; `makeMiniToggle` registers its refresh; custom button refreshers (`refreshToggle`, `refreshVelocity`, `refreshVertical`, `refreshCamLock`, `refreshDebug`, `rageRefresh`, `refreshTarget`, `refreshAim`, `refreshAimTarget`, `refreshAimPart`, `refreshSilent`, `refreshKeybind`) are registered once in the Cfg block. All call sites pass the key string now.
-- **No new top-level locals.** Cfg tab code is an IIFE so its widget locals live in their own chunk; top-level count stays 197/200.
+- **No new flat top-level locals.** Cfg tab code is an IIFE so its widget locals live in their own chunk; independent runtime/UI sections are in `do ... end` blocks. Chunk peak is ~145/200 active locals, with ~55 headroom at debug level 2 / -O0.
 - **Preset file shipped.** `VoidHide_config.json` in the project folder (full-rage values: Distance 2e7, Height/HeightJitter 10000, PinRate 0.01, PulseEvery 2000, PulseStay 20, RageLead on, etc.) is what the existing `loadConfig` reads on next start.
 
 ### Done in the full-rage pass
@@ -155,7 +164,7 @@ Menu toggle: `RightShift`. Feature toggle: configurable key (default `V`). Panic
 ### General
 8. Split into modules if the file keeps growing (config / jitter / rage / aim / ui / hooks).
 9. Deduplicate toggle-button boilerplate into one `makeToggle` helper.
-10. Pull remaining magic numbers into named constants. Chunk is at 197 top-level locals (Luau limit 200) — add new shared state inside tables or existing closures, not as fresh top-level locals.
+10. Pull remaining magic numbers into named constants. Chunk peaks around ~145/200 active locals; add new shared state in tables/closures or a fresh `do ... end` block, not flat top-level locals.
 11. `makeSlider` label init: call sites pass `state.<key>` at construction so the displayed value is already correct after `loadConfig`; keep that rule for future sliders.
 
 ### Aim / silent (deferred)
@@ -173,6 +182,6 @@ Menu toggle: `RightShift`. Feature toggle: configurable key (default `V`). Panic
 - Read the relevant section from the file map above before proposing changes; line ranges shift as the file changes.
 - Keep existing style: tabs for indentation, `pcall` around engine calls, named state in `state`, comments explain why not what.
 - Do not change user's settings/config format without mention. Current format is **v2**; `Enabled`/`AimOn`/`SilentOn` are intentionally not saved. Any new persisted key needs a `CONFIG_KEYS` entry with clamp range and a default in `state`.
-- Top-level locals are at **197/200** (Luau limit). New shared state goes inside a table or an existing closure; do not add fresh top-level `local` lines.
+- Luau limit is **200 active locals per function** (the main chunk counts). It is currently around ~145 at peak after the local-budget pass, but keep it that way: new shared state goes inside a table, an existing closure, or a `do ... end` / IIFE block; do not add fresh flat top-level `local` lines. Always test with `luau-compile --null -g2 -O0` (and with a few dummy top-level locals) because default `-O1` folds constants and hides overflows that Roblox Studio/debug builds reject.
 - Blink config keys still use the legacy names: `RagePulse` = Blink toggle, `PulseEvery` = hidden ms, `PulseStay` = exposed ms. `BlinkHoldKey`, `BlinkHeld`, `BlinkPopUntil`, `BlinkDecoy` are runtime-only state, not in `CONFIG_KEYS`.
 - This status file is a snapshot; update it when a listed item is fixed or a new known issue appears.

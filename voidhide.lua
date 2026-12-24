@@ -1866,6 +1866,8 @@ corner(debugButton, 6)
 outline(debugButton)
 
 -- log panel lives outside the menu so it never fights the 448px height
+-- block so its widgets stop counting against the chunk's 200-local budget
+do
 local logPanel = Instance.new("Frame")
 logPanel.Name = "VoidHideLog"
 logPanel.Position = UDim2.fromOffset(320, 120)
@@ -2014,6 +2016,7 @@ debugButton.MouseButton1Click:Connect(function()
 end)
 
 refreshDebug()
+state._ui[#state._ui + 1] = refreshDebug
 
 -- drag the log panel by its title bar
 local logDragging = false
@@ -2044,6 +2047,7 @@ UIS.InputEnded:Connect(function(input)
 		logDragging = false
 	end
 end)
+end
 
 local AIM_PARTS = { "Head", "Torso", "Root" }
 
@@ -2106,6 +2110,7 @@ refreshAimPart()
 -- ============================================================
 -- position readout (child of main -> follows the drag)
 -- ============================================================
+do
 local posFrame = Instance.new("Frame")
 posFrame.Size = UDim2.fromOffset(150, 124)
 posFrame.Position = UDim2.new(1, 8, 0, 0)
@@ -2167,12 +2172,14 @@ task.spawn(function()
 		task.wait(0.1)
 	end
 end)
+end
 
 -- ============================================================
 -- target hp hud (screen center, rage only)
 -- quiet chrome: one surface step, one hairline, a 4px bar that
 -- carries the only color. no percent overlay, no hue gradient.
 -- ============================================================
+do
 local HP_OK   = Color3.fromRGB(96, 156, 110)
 local HP_WARN = Color3.fromRGB(178, 146, 70)
 local HP_LOW  = Color3.fromRGB(170, 84, 84)
@@ -2436,6 +2443,7 @@ task.spawn(function()
 		task.wait(0.05)
 	end
 end)
+end
 
 -- ============================================================
 -- universal ragebot runtime
@@ -2444,10 +2452,7 @@ end)
 -- the server through FireServer/InvokeServer.
 -- ============================================================
 local camera = workspace.CurrentCamera
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-	camera = workspace.CurrentCamera
-end)
-
+local camFrozenPos  = nil
 -- ============================================================
 -- camera park
 -- BindToRenderStep at Camera priority + 1 runs after the game's own
@@ -2456,7 +2461,13 @@ end)
 -- mouse delta only. game writes (respawn aim, tp angle, cutscene
 -- tween, first-person head lock) cannot touch the view at all.
 -- ============================================================
-local camFrozenPos  = nil
+-- block so the park state and helpers stop counting against the
+-- chunk's 200-local budget; panic only needs camFrozenPos and camera
+do
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	camera = workspace.CurrentCamera
+end)
+
 local camPrevType   = nil
 local camPrevSubject = nil
 
@@ -2655,7 +2666,11 @@ task.spawn(function()
 		end
 	end
 end)
+end
 
+-- aim + silent runtime helpers are only used by the hooks/render
+-- callback below; own block keeps them off the main chunk's locals
+do
 local PART_NAMES = {
 	Head  = { "Head" },
 	Torso = { "UpperTorso", "Torso" },
@@ -3010,6 +3025,7 @@ do
 		pcall(setSilentActive, state.SilentOn)
 	end
 end
+end
 
 -- ============================================================
 -- drag
@@ -3302,7 +3318,7 @@ end)
 	-- register every existing widget refresher once so Apply can push the
 	-- imported state onto the sliders, mini toggles and custom buttons
 	for _, fn in ipairs({
-		refreshToggle, refreshVelocity, refreshVertical, refreshCamLock, refreshDebug,
+		refreshToggle, refreshVelocity, refreshVertical, refreshCamLock,
 		rageRefresh, refreshTarget, refreshAim, refreshAimTarget, refreshAimPart,
 		refreshSilent, refreshKeybind,
 	}) do
