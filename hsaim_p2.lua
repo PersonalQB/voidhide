@@ -1,3 +1,11 @@
+		profileMsg("deleted profile: " .. okName)
+			else
+				profileMsg("not deleted: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
+			local raw = type(importBox.Text) == "string" and importBox.Text or ""
 			raw = raw:gsub("^%s+", "")
 			if not raw:match("^hsaim_config v2") then
 				profileMsg("import failed: paste exported hsaim_config v2 text", DIM)
@@ -723,6 +731,9 @@
 		return string.format("%d", v)
 	end)
 	addSlider("Prediction", 0, 0.4, 0.01, "Prediction", function(v)
+		return string.format("%.2f s", v)
+	end)
+	addSlider("Vehicle Lead", 0, 0.3, 0.01, "VehicleLead", function(v)
 		return string.format("%.2f s", v)
 	end)
 	addSlider("Near Ignore", 0, 15, 1, "IgnoreNear", function(v)
@@ -2120,6 +2131,74 @@ do
 			return res
 		end
 
+		-- Effective redirect bend: seated SeatGate is a true override (can
+		-- widen past SilentMaxAngle or narrow it); 0 means follow the base gate.
+		local function effectiveGate()
+			local m = CONFIG.SilentMaxAngle or 0
+			local g = CONFIG.SeatGate or 0
+			if hookSeated and g > 0 then
+				m = g
+			end
+			return m
+		end
+
+		-- Does this ray actually aim at the current silent target? Used to
+		-- separate real seated shots from vehicle physics probes: a wheel or
+		-- suspension cast points at the ground, never through the target.
+		local function rayAimsAtSilent(origin, dir, gateDeg)
+			if not silentPos or typeof(origin) ~= "Vector3" or typeof(dir) ~= "Vector3" then
+				return false
+			end
+			local dm = dir.Magnitude
+			if dm < 0.001 then
+				return false
+			end
+			local tx, ty, tz = silentPos.X - origin.X, silentPos.Y - origin.Y, silentPos.Z - origin.Z
+			local tl = math.sqrt(tx * tx + ty * ty + tz * tz)
+			if tl < 0.01 then
+				return false
+			end
+			local dot = (dir.X * tx + dir.Y * ty + dir.Z * tz) / (dm * tl)
+			local lim = 0
+			if gateDeg and gateDeg > 0 then
+				lim = gateDeg >= 180 and -2 or math.cos(math.rad(gateDeg))
+			end
+			return dot >= lim
+		end
+
+		-- Is a point on or inside the shooter's own vehicle model? Used by the
+		-- seated Fire match: the game may report the Fire origin at a car
+		-- muzzle/seat part rather than the camera ray origin.
+		local function pointInOwnVehicle(p)
+			if typeof(p) ~= "Vector3" then
+				return false
+			end
+			local box = hookState.vehBox
+			if box then
+				local dx, dy, dz = p.X - box.x, p.Y - box.y, p.Z - box.z
+				local rr = box.r + 4
+				if dx * dx + dy * dy + dz * dz <= rr * rr then
+					return true
+				end
+			end
+			local op = hookState.ownVehParts
+			if type(op) == "table" then
+				for _, part in ipairs(op) do
+					local okP, pos, sz = pcall(function()
+						return part.Position, part.Size
+					end)
+					if okP and typeof(pos) == "Vector3" and typeof(sz) == "Vector3" then
+						local r = sz.Magnitude * 0.5 + 1.5
+						local dx, dy, dz = p.X - pos.X, p.Y - pos.Y, p.Z - pos.Z
+						if dx * dx + dy * dy + dz * dz <= r * r then
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+
 		-- namecall-free twin of vehicleFromHit for use inside pierce
 		local function vehicleFromHitSafe(hitInst, char, hum)
 			if not hitInst or not hum then
@@ -2221,18 +2300,16 @@ do
 				return nil
 			end
 			local maxA = CONFIG.SilentMaxAngle or 0
+			local seatGate = CONFIG.SeatGate or 0
+			if hookSeated and seatGate > 0 then
+				-- seated override: can widen past the on-foot gate or narrow it
+				maxA = seatGate
+			end
 			local airGate = CONFIG.AirGate or 0
 			if streamState.air and airGate > 0 and (maxA <= 0 or airGate < maxA) then
-				-- while either player is airborne the camera lags the jump arc;
-				-- a wide redirect then bends the bullet visibly and diverges from
-				-- the streamed aim, which is the pattern the server flags
+				-- while either player is genuinely airborne the camera lags the
+				-- jump arc; keep the tighter jump gate even from a vehicle
 				maxA = airGate
-			end
-			local seatGate = CONFIG.SeatGate or 0
-			if hookSeated and seatGate > 0 and (maxA <= 0 or seatGate < maxA) then
-				-- seated bends follow the ground gate unless Seat Gate opts into
-				-- its own narrower cap; AirGate only applies to real airborne jumps
-				maxA = seatGate
 			end
 			local camGateUsed = false
 			if origLen > 0.001 then
@@ -2350,6 +2427,13 @@ do
 			if not hookSeated or not originInsideOwnVehicle(origin) then
 				return false
 			end
+			-- a real seated shot can start low inside the hull too. If the ray
+			-- is shot-length and aims at the silent target inside the effective
+			-- gate, it is not a wheel/suspension probe (those point mostly down)
+			if typeof(dir) == "Vector3" and dir.Magnitude >= 5
+				and rayAimsAtSilent(origin, dir, effectiveGate()) then
+				return false
+			end
 			local seat = hookSeatPart
 			if seat then
 				local okY, seatY = pcall(function()
@@ -2370,8 +2454,14 @@ do
 			return false
 		end
 
-		local function paramsExcludeOwnVehicle(params)
+		local function paramsExcludeOwnVehicle(params, origin, dir)
 			if not hookSeated or not params then
+				return false
+			end
+			-- if the game's own shot params exclude the car and the ray still
+			-- aims at the target at shot length, treat it as a shot, not a probe
+			if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" and dir.Magnitude >= 5
+				and rayAimsAtSilent(origin, dir, effectiveGate()) then
 				return false
 			end
 			local veh = hookOwnVehicle
@@ -2484,14 +2574,10 @@ do
 			if hookSeated then
 				-- wheel/suspension probes are short vertical rays; a seated shot
 				-- that happens to point down is only a shot when it points at the
-				-- target inside the effective seated bend cap, not just loosely
-				local eff = CONFIG.SilentMaxAngle or 0
-				local sg = CONFIG.SeatGate or 0
-				if sg > 0 and (eff <= 0 or sg < eff) then
-					eff = sg
-				end
-				if eff > 0 and eff < 90 then
-					seatCos = math.cos(math.rad(eff))
+				-- target inside the effective seated bend gate, not just loosely
+				local eff = effectiveGate()
+				if eff > 0 then
+					seatCos = eff >= 180 and -2 or math.cos(math.rad(eff))
 				end
 			end
 			if math.abs(u.Y) > 0.9 then
@@ -2762,10 +2848,17 @@ do
 			if myVehicle and myVehicle ~= vehicle and hookState.ownVeh == myVehicle then
 				local op = hookState.ownVehParts
 				if type(op) == "table" and #op > 0 then
+					local added = 0
 					for _, p in ipairs(op) do
-						layers[#layers + 1] = p
+						-- the window-first target must stay hittable so the shot
+						-- actually breaks the shooter's own glass instead of
+						-- skipping it via the bulk exclusion
+						if p ~= hookState.windowPart then
+							layers[#layers + 1] = p
+							added = added + 1
+						end
 					end
-					silentPierced = silentPierced + #op
+					silentPierced = silentPierced + added
 				end
 			end
 			-- Car Wallbang bulk path: exclude every non-character part of the
@@ -2798,6 +2891,12 @@ do
 				last = res
 				local inst = res.Instance
 				if not inst then
+					return res
+				end
+				-- window-first: this shot is aimed at the breakable glass (own or
+				-- target car). Return the glass hit untouched so the game's own
+				-- break logic runs; never peel past it to the occupant.
+				if hookState.windowPart and inst == hookState.windowPart then
 					return res
 				end
 				-- namecall-free checks: the next loop iteration calls oldNamecall
@@ -2841,6 +2940,14 @@ do
 						return bulkAnchor
 					end
 					return res -- real obstruction, not part of the target's car
+				end
+				if not ownPart and not CONFIG.CarWallbang then
+					-- Car Wallbang OFF: never open a target-car part. A redirect
+					-- that reaches the shell here has no reproducible line (the
+					-- exposure ray used a different point, or vehicle lead moved
+					-- the point behind a pillar/window frame). Return nil so the
+					-- caller hands the game's own shot back untouched.
+					return nil
 				end
 				if not ownPart and bulkParts and not bulkActive and vehicle
 					and safeCall(inst, "IsDescendantOf", vehicle) then
@@ -3067,45 +3174,26 @@ do
 								local age = nowT - cand.at
 								local od = (a1 - cand.origin).Magnitude
 								-- on foot Fire carries the exact ray origin. Seated it can
-								-- carry a car muzzle/seat part, so accept only an origin
-								-- on/inside the shooter's own car (or within 6 studs of the
-								-- ray origin), never any Fire within 60 studs; and while
-								-- seated require the game's own Fire dir to already point
-								-- at this hit so a stale redirect cannot hijack a raw shot.
+								-- carry a car muzzle/seat part, so accept only the
+								-- recorded origin or a point on/inside the shooter's own
+								-- vehicle model, and only when the redirect is fresh;
+								-- never any Fire within 60 studs. The matched candidate
+								-- is consumed once below.
 								local okOrigin
 								if hookSeated then
-									okOrigin = od <= 0.25 or od <= 6
-									if not okOrigin then
-										local box = hookState.vehBox
-										if box then
-											local bx, by, bz = a1.X - box.x, a1.Y - box.y, a1.Z - box.z
-											local rr = box.r + 4
-											okOrigin = bx * bx + by * by + bz * bz <= rr * rr
-										end
+									if age <= 0.15 then
+										okOrigin = od <= 0.25 or pointInOwnVehicle(a1)
 									end
 								else
 									okOrigin = od <= 0.25 or (od <= 1.5 and age <= 0.05)
 								end
 								if okOrigin then
 									local toHit = cand.hit - a1
+									-- Seated Fire is always rewritten toward the hit:
+									-- the game builds its shot dir from the car rig,
+									-- not the shoulder camera the player sees, so the
+									-- raw Fire dir is not a valid reference to check.
 									local okDir = toHit.Magnitude > 0.05
-									if okDir and hookSeated and not cand.camGate then
-										-- accept any bend the effective seated gate would
-										-- have accepted; a camGate-rescued redirect is exempt
-										-- because the game's own shot dir can be the car
-										-- rig direction, far from the visible crosshair
-										local eg = CONFIG.SilentMaxAngle or 0
-										local sg = CONFIG.SeatGate or 0
-										if sg > 0 and (eg <= 0 or sg < eg) then
-											eg = sg
-										end
-										local lim = 0
-										if eg > 0 and eg < 90 then
-											lim = math.cos(math.rad(eg))
-										end
-										local d = dotUnit(a2, toHit.Unit)
-										okDir = d ~= nil and d >= lim
-									end
 									if okDir and od < bestOd then
 										bestOd, sh = od, cand
 									end
@@ -3124,6 +3212,9 @@ do
 						rewriteDir = toHit.Unit * a2.Magnitude
 						silentFireRewrites = silentFireRewrites + 1
 						shotTelemetry.fireRewritten = true
+						if sh.glass then
+							hookState.windowHits = (hookState.windowHits or 0) + 1
+						end
 						if hookSeated then
 							seatedDiag.rewrites = seatedDiag.rewrites + 1
 						end
@@ -3254,7 +3345,7 @@ do
 						seatedDiag.rays = seatedDiag.rays + 1
 						seatedDiag.ray = string.format("%.1f,%.1f,%.1f L%.0f", origin.X, origin.Y, origin.Z, dir.Magnitude)
 					end
-					local probeParams = paramsExcludeOwnVehicle(params)
+					local probeParams = paramsExcludeOwnVehicle(params, origin, dir)
 					if probeParams then
 						seatedDiag.probes = seatedDiag.probes + 1
 						seatedDiag.reason = "probe"
@@ -3297,6 +3388,20 @@ do
 								if hookSeated then
 									seatedDiag.hits = seatedDiag.hits + 1
 									seatedDiag.reason = "hit"
+									seatedDiag.detail = tostring(inst.Name)
+								end
+							elseif inst and hookState.windowPart and inst == hookState.windowPart then
+								-- window-first target: the redirect is aimed at the
+								-- breakable glass, so Fire must be rewritten toward
+								-- the glass too. Not counted as a body hit; the
+								-- Fire rewrite increments hookState.windowHits.
+								local hitNow = os.clock()
+								recentSilentHits[#recentSilentHits + 1] = { origin = origin, hit = res.Position, at = hitNow, glass = true, char = silentChar }
+								if #recentSilentHits > 8 then
+									table.remove(recentSilentHits, 1)
+								end
+								if hookSeated then
+									seatedDiag.reason = "glass"
 									seatedDiag.detail = tostring(inst.Name)
 								end
 							elseif hookSeated then
@@ -3653,4 +3758,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v96 loaded")
+print("[hsaim] v97 loaded")

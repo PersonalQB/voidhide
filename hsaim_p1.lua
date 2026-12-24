@@ -29,6 +29,7 @@ local CONFIG = {
 	Smoothness = 18, -- higher = snappier, lower = softer
 	Snap = false, -- ignore smoothness, lock instantly every frame
 	Prediction = 0.10, -- seconds of target velocity to lead with
+	VehicleLead = 0.10, -- seconds: min vehicle lead when shooter or target is seated (capped 8 studs)
 	MaxDistance = 1500, -- studs
 	TeamCheck = false,
 	IgnoreList = "", -- comma-separated UserIds skipped by aim + silent aim (persisted)
@@ -54,7 +55,7 @@ local CONFIG = {
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
 	AirGate = 12, -- degrees: max redirect bend while shooter or target is airborne
-	SeatGate = 0, -- degrees: seated/in-vehicle redirect bend cap (0 = same as SilentMaxAngle)
+	SeatGate = 0, -- degrees: seated redirect override (0 = same as SilentMaxAngle; >0 can widen or narrow)
 	AirLeadClamp = 1.5, -- studs: cap on prediction lead while airborne (jump arc is never led)
 	SpoofMouseLocation = false, -- Hoodside shots use workspace:Raycast, spoofing UIS breaks its UI
 	DebugShots = false, -- draw shot ray line + damage dealt on screen
@@ -106,6 +107,7 @@ local CONFIG_RANGES = {
 	FOV = { 20, 400 },
 	Smoothness = { 1, 30 },
 	Prediction = { 0, 0.4 },
+	VehicleLead = { 0, 0.3 },
 	IgnoreNear = { 0, 15 },
 	HeadChance = { 0, 100 },
 	SilentPierceDepth = { 1, 6 },
@@ -632,6 +634,7 @@ function PROFILES.rageMap()
 		Smoothness = "30",
 		Snap = "true",
 		Prediction = "0.4",
+		VehicleLead = "0.1",
 		TeamCheck = "false",
 		WallCheck = "false",
 		AimPart = "Head",
@@ -1078,7 +1081,7 @@ local internalRef = false
 -- and the hook must see this local, not a global shadow
 local internalRay = false
 local silentScreen = nil -- target position on screen, what we tell the game the mouse is
-local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil, deadSince = setmetatable({}, { __mode = "k" }) }
+local hookState = { couldHook = false, namecall = false, mouse = false, vehBox = nil, targetVeh = nil, targetVehChar = nil, targetVehParts = nil, windowPart = nil, windowVeh = nil, windowChar = nil, windowHits = 0, windowBlock = "none", glassBlocked = setmetatable({}, { __mode = "k" }), deadSince = setmetatable({}, { __mode = "k" }) }
 
 local function realMouseLocation()
 	internalRef = true
@@ -1445,9 +1448,27 @@ local function resolve(plr, cam, fov, ref)
 	pcall(function()
 		vel = part.AssemblyLinearVelocity
 	end)
-	if CONFIG.Prediction > 0 and typeof(vel) == "Vector3" and vel.Magnitude > 0.01 then
-		local lead = vel * CONFIG.Prediction
-		if isCharacterAirborne(char, hum) then
+	local leadTime = CONFIG.Prediction or 0
+	local inVehicle = hookSeated
+	if not inVehicle and hum then
+		local okSeat, sp, sit = pcall(function()
+			return hum.SeatPart, hum.Sit
+		end)
+		inVehicle = okSeat and (sp ~= nil or sit == true)
+	end
+	if inVehicle and (CONFIG.VehicleLead or 0) > leadTime then
+		leadTime = CONFIG.VehicleLead or 0
+	end
+	if leadTime > 0 and typeof(vel) == "Vector3" and vel.Magnitude > 0.01 then
+		local lead = vel * leadTime
+		if inVehicle then
+			-- vehicle velocity is coherent: lead the car as one object, capped
+			-- so a fast car does not pull the aim point through its own shell
+			local lm = lead.Magnitude
+			if lm > 8 then
+				lead = lead * (8 / lm)
+			end
+		elseif isCharacterAirborne(char, hum) then
 			-- never lead the jump arc: vertical velocity flips sign mid-jump, so
 			-- leading it aimed 3-5 studs above/below the real body and the
 			-- redirected shot visibly bent away from the crosshair
@@ -1691,13 +1712,44 @@ end
 -- far more than a ground shot. Prefer a body part the camera can see without
 -- crossing the car, so the hit is one a legit player could have made.
 local vehicleVisChar, vehicleVisPart, vehicleVisPreferred, vehicleVisAt = nil, nil, nil, 0
+-- Window-first classification: only a part that is clearly a car window may
+-- be targeted to break it. Everything else stays a solid obstruction and the
+-- redirect is aborted instead of wallbanging the shell. Kept on hookState so
+-- the main chunk does not gain another top-level local (200-local O0 limit).
+hookState.isGlassPart = function(part)
+	if not part then
+		return false
+	end
+	local okName, name = pcall(function()
+		return part.Name
+	end)
+	if okName and type(name) == "string" then
+		local low = string.lower(name)
+		for _, w in ipairs({ "glass", "window", "windshield", "vidro", "janela", "ventana", "ventanilla", "parabrisa", "vidrio" }) do
+			if string.find(low, w, 1, true) then
+				return true
+			end
+		end
+	end
+	local okMat, mat = pcall(function()
+		return part.Material
+	end)
+	if okMat and mat == Enum.Material.Glass then
+		return true
+	end
+	local okAttr, br = pcall(function()
+		return part:GetAttribute("Breakable") or part:GetAttribute("breakable") or part:GetAttribute("Glass")
+	end)
+	return okAttr and br ~= nil and br ~= false
+end
 local function visibleVehiclePart(char, vehicle, cam, preferred)
 	local now = os.clock()
 	if vehicleVisChar == char and vehicleVisPreferred == preferred and now - vehicleVisAt < 0.1 then
-		return vehicleVisPart
+		return vehicleVisPart, hookState.visBlock, hookState.visBlockPos
 	end
 	vehicleVisChar, vehicleVisPreferred, vehicleVisAt = char, preferred, now
 	vehicleVisPart = nil
+	hookState.visBlock, hookState.visBlockPos = nil, nil
 	local origin = cam.CFrame.Position
 	-- the shooter's own car must not count as an obstruction (camera sits inside it)
 	local myChar = LocalPlayer.Character
@@ -1743,14 +1795,21 @@ local function visibleVehiclePart(char, vehicle, cam, preferred)
 					return Workspace:Raycast(origin, delta, rp)
 				end)
 				internalRay = false
-				if okR and hit and hit.Instance and hit.Instance:IsDescendantOf(char) then
-					vehicleVisPart = p
-					return p
+				if okR and hit and hit.Instance then
+					if hit.Instance:IsDescendantOf(char) then
+						vehicleVisPart = p
+						hookState.visBlock, hookState.visBlockPos = nil, nil
+						return p
+					elseif hit.Instance:IsDescendantOf(vehicle) and not hookState.visBlock then
+						-- remember the first car part that blocks a body ray
+						hookState.visBlock = hit.Instance
+						hookState.visBlockPos = hit.Position
+					end
 				end
 			end
 		end
 	end
-	return nil
+	return nil, hookState.visBlock, hookState.visBlockPos
 end
 
 local function scoreFor(plr, pos, dist, camPos)
@@ -3117,8 +3176,16 @@ local function render(dt)
 		hookState.targetVehParts = nil
 	end
 	silentCarSkip = false
+	-- window-first state: recomputed from the live camera ray each frame.
+	-- windowHits counts real Fire rewrites into the glass (not ambient rays).
+	local prevWin = hookState.windowPart
+	local prevWinHits = hookState.windowHits or 0
+	hookState.windowPart = nil
+	hookState.windowVeh = nil
+	hookState.windowChar = nil
+	hookState.windowBlock = "none"
 	if silentPart and silentVehicle then
-		local exposed = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
+		local exposed, vehBlock, vehBlockPos = visibleVehiclePart(silentChar, silentVehicle, cam, silentPart)
 		if exposed then
 			if exposed ~= silentPart then
 				silentPart = exposed
@@ -3133,16 +3200,64 @@ local function render(dt)
 				end
 				silentPos = p
 			end
+			hookState.windowHits = 0
+			hookState.windowBlock = "exposed"
 		elseif not CONFIG.CarWallbang then
-			-- fully enclosed: no shot a legit player could land exists, so let the
-			-- game's own ray play out (it hits the shell) instead of wallbanging
-			silentPart = nil
-			silentPos = nil
-			silentChar = nil
-			silentHum = nil
-			silentVehicle = nil
-			silentCarSkip = true
+			-- no exposed body part: if the first blocker is the target car's
+			-- breakable window, redirect at the window to break it first. A
+			-- solid blocker still skips the target (never wallbang the shell).
+			local glass = vehBlock ~= nil and vehBlock.Parent ~= nil and vehBlockPos ~= nil
+				and hookState.isGlassPart(vehBlock) and not hookState.glassBlocked[vehBlock]
+			local hits = (prevWin == vehBlock) and prevWinHits or 0
+			if glass and hits >= 3 then
+				-- did not break after three real shots: never keep shooting it
+				hookState.glassBlocked[vehBlock] = true
+				hookState.windowBlock = tostring(vehBlock.Name) .. ":" .. tostring(vehBlock.Material) .. ":unbroken"
+				glass = false
+			end
+			if glass then
+				hookState.windowPart = vehBlock
+				hookState.windowVeh = silentVehicle
+				hookState.windowChar = silentChar
+				hookState.windowHits = hits
+				hookState.windowBlock = tostring(vehBlock.Name) .. ":" .. tostring(vehBlock.Material) .. ":glass"
+				silentPart = vehBlock
+				local gp = vehBlockPos
+				local leadTime = CONFIG.Prediction or 0
+				if (CONFIG.VehicleLead or 0) > leadTime then
+					leadTime = CONFIG.VehicleLead
+				end
+				if leadTime > 0 then
+					local okGV, gv = pcall(function()
+						return vehBlock.AssemblyLinearVelocity
+					end)
+					if okGV and typeof(gv) == "Vector3" and gv.Magnitude > 0.01 then
+						local lead = gv * leadTime
+						local lm = lead.Magnitude
+						if lm > 8 then
+							lead = lead * (8 / lm)
+						end
+						gp = gp + lead
+					end
+				end
+				silentPos = gp
+			else
+				if vehBlock then
+					hookState.windowBlock = tostring(vehBlock.Name) .. ":" .. tostring(vehBlock.Material) .. ":solid"
+				end
+				hookState.windowHits = 0
+				silentPart = nil
+				silentPos = nil
+				silentChar = nil
+				silentHum = nil
+				silentVehicle = nil
+				silentCarSkip = true
+			end
+		else
+			hookState.windowHits = 0
 		end
+	else
+		hookState.windowHits = 0
 	end
 	silentScreen = nil
 	if CONFIG.SilentAim and targetPos then
@@ -3805,11 +3920,4 @@ local function buildMenu()
 		profileButton("delete selected profile", 12, Color3.fromRGB(104, 42, 42), function()
 			local okName, err = PROFILES.remove()
 			if okName then
-				profileMsg("deleted profile: " .. okName)
-			else
-				profileMsg("not deleted: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("import config", 6, Color3.fromRGB(44, 62, 96), function()
-			local raw = type(importBox.Text) == "string" and importBox.Text or ""
+		
