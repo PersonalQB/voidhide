@@ -1,8 +1,3 @@
-			end
-			configRefresh()
-		end)
-		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
-			local okName, err = PROFILES.applySelected()
 			if okName then
 				applyProfileThenUi(true, okName)
 				profileMsg("loaded profile: " .. okName)
@@ -3206,7 +3201,11 @@ do
 										okOrigin = (od <= 0.25 or pointInOwnVehicle(a1)) and fireHitMatches(a4, cand.hit)
 									end
 								else
-									okOrigin = od <= 0.25 or (od <= 1.5 and age <= 0.05)
+									-- on foot too: an ambient shot-like redirected ray that
+									-- landed in the ring between the shot Raycast and Fire has
+									-- the same camera origin, so only trust a candidate whose
+									-- hit matches the Fire's own arg[4] hit claim when present
+									okOrigin = (od <= 0.25 or (od <= 1.5 and age <= 0.05)) and fireHitMatches(a4, cand.hit)
 								end
 								if okOrigin then
 									local toHit = cand.hit - a1
@@ -3485,11 +3484,18 @@ do
 		local namecallInstalled = false
 		local indexInstalled = false
 		local indexWrapped = wrap(indexHook)
-
-		if type(oldNamecall) == "function" then
-			local wrapped = wrap(namecallHook)
+		-- __namecall carries the silent-aim shot logic, so it only lives while
+		-- SilentAim is on. Earlier versions installed it at load and left it
+		-- wrapped for the whole session even with SilentAim off - an always-on
+		-- metatable tamper a client-side scan could see at any moment.
+		local oldNamecallBase = oldNamecall
+		local namecallWrapped = type(oldNamecall) == "function" and wrap(namecallHook) or nil
+		local function installNamecall()
+			if namecallInstalled or not oldNamecallBase or not namecallWrapped then
+				return
+			end
 			if type(hookmetamethod) == "function" then
-				local ok, prev = pcall(hookmetamethod, game, "__namecall", wrapped)
+				local ok, prev = pcall(hookmetamethod, game, "__namecall", namecallWrapped)
 				if ok and type(prev) == "function" then
 					oldNamecall = prev
 					namecallInstalled = true
@@ -3498,18 +3504,39 @@ do
 			if not namecallInstalled and mt then
 				local ok = pcall(function()
 					setreadonly(mt, false)
-					mt.__namecall = wrapped
+					mt.__namecall = namecallWrapped
 					setreadonly(mt, true)
 				end)
 				if ok then
+					oldNamecall = oldNamecallBase
 					namecallInstalled = true
 				end
 			end
 			hookState.namecall = namecallInstalled
 		end
+		local function removeNamecall()
+			if not namecallInstalled then
+				return
+			end
+			if mt then
+				pcall(function()
+					setreadonly(mt, false)
+					mt.__namecall = oldNamecall
+					setreadonly(mt, true)
+				end)
+			end
+			namecallInstalled = false
+			oldNamecall = oldNamecallBase
+			hookState.namecall = false
+		end
 
 		-- property reads are the hot path, so the mouse hook only lives while silent aim is on
 		setMouseHook = function(on)
+			if on then
+				installNamecall()
+			else
+				removeNamecall()
+			end
 			if type(savedIndex) ~= "function" then
 				return
 			end
@@ -3554,13 +3581,6 @@ do
 			silentHum = nil
 			silentVehicle = nil
 			setMouseHook(false)
-			if namecallInstalled and mt then
-				pcall(function()
-					setreadonly(mt, false)
-					mt.__namecall = oldNamecall
-					setreadonly(mt, true)
-				end)
-			end
 		end
 		end
 		installHooks()
@@ -3785,4 +3805,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v104 loaded")
+print("[hsaim] v105 loaded")

@@ -3186,6 +3186,24 @@ local function render(dt)
 		lastTargetPart = nil
 	end
 
+	-- Visual aim gets the same acquire beat as silent aim. Humanize's ReactMs
+	-- used to gate only the redirect, so the camera still locked and tracked a
+	-- new target instantly - zero-reaction camera tracking on the aim stream.
+	local visHold = false
+	if targetPart then
+		local nowV = os.clock()
+		if targetPlr ~= streamState.visChar then
+			streamState.visChar = targetPlr
+			streamState.visAt = nowV
+		end
+		if CONFIG.Humanize and (CONFIG.ReactMs or 0) > 0
+			and (nowV - (streamState.visAt or -1e9)) < (CONFIG.ReactMs or 0) / 1000 then
+			visHold = true
+		end
+	else
+		streamState.visChar = nil
+	end
+
 	-- The game only owns the camera while the weapon is actually up (cursor
 	-- locked or hidden). With a free cursor (weapon down / no aim state) mouse
 	-- injection just drags the desktop cursor and writing Camera.CFrame freezes
@@ -3195,14 +3213,14 @@ local function render(dt)
 		or not UserInputService.MouseIconEnabled
 
 	local mouseDriven = false
-	if targetPos and CONFIG.MouseAim then
+	if targetPos and CONFIG.MouseAim and not visHold then
 		-- mouse steering is safe with a free cursor: it only moves the pointer
 		-- (that is the cursor-follow behavior); the camera freeze came from
 		-- aimCamera writing Camera.CFrame while the game was not aiming
 		mouseDriven = steerMouse(smoothPos)
 	end
 
-	if targetPos and not mouseDriven and CONFIG.VisualAim and gameOwnsCamera then
+	if targetPos and not mouseDriven and CONFIG.VisualAim and gameOwnsCamera and not visHold then
 		local vp = cam.ViewportSize
 		aimCamera(cam, smoothPos, Vector2.new(vp.X * 0.5, vp.Y * 0.5), dt)
 		cameraOwned = true
@@ -3328,14 +3346,14 @@ local function render(dt)
 		end
 	end
 	-- a new engagement restarts the reaction clock; the same target does not,
-	-- and a brief drop (target clipped by the ring edge mid-jump) within 0.45s
+	-- and a brief drop (target clipped by the ring edge mid-jump) within 0.2s
 	-- counts as the same engagement so the reaction hold does not re-arm on
-	-- every hop
+	-- every hop; longer peeks back onto the same body are a fresh engagement
 	local acqNow = os.clock()
 	if silentChar then
 		if silentChar ~= streamState.acquireChar then
 			local gap = acqNow - (streamState.lastSeen or -1e9)
-			local flicker = streamState.acquireChar == nil and streamState.lastChar == silentChar and gap <= 0.45
+			local flicker = streamState.acquireChar == nil and streamState.lastChar == silentChar and gap <= 0.2
 			streamState.acquireChar = silentChar
 			if not flicker then
 				silentAcquireAt = acqNow
@@ -3972,3 +3990,8 @@ local function buildMenu()
 				profileMsg("saved current settings into: " .. created)
 			else
 				profileMsg("not saved: " .. tostring(err), DIM)
+			end
+			configRefresh()
+		end)
+		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
+			local okName, err = PROFILES.applySelected()

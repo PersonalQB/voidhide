@@ -3186,6 +3186,24 @@ local function render(dt)
 		lastTargetPart = nil
 	end
 
+	-- Visual aim gets the same acquire beat as silent aim. Humanize's ReactMs
+	-- used to gate only the redirect, so the camera still locked and tracked a
+	-- new target instantly - zero-reaction camera tracking on the aim stream.
+	local visHold = false
+	if targetPart then
+		local nowV = os.clock()
+		if targetPlr ~= streamState.visChar then
+			streamState.visChar = targetPlr
+			streamState.visAt = nowV
+		end
+		if CONFIG.Humanize and (CONFIG.ReactMs or 0) > 0
+			and (nowV - (streamState.visAt or -1e9)) < (CONFIG.ReactMs or 0) / 1000 then
+			visHold = true
+		end
+	else
+		streamState.visChar = nil
+	end
+
 	-- The game only owns the camera while the weapon is actually up (cursor
 	-- locked or hidden). With a free cursor (weapon down / no aim state) mouse
 	-- injection just drags the desktop cursor and writing Camera.CFrame freezes
@@ -3195,14 +3213,14 @@ local function render(dt)
 		or not UserInputService.MouseIconEnabled
 
 	local mouseDriven = false
-	if targetPos and CONFIG.MouseAim then
+	if targetPos and CONFIG.MouseAim and not visHold then
 		-- mouse steering is safe with a free cursor: it only moves the pointer
 		-- (that is the cursor-follow behavior); the camera freeze came from
 		-- aimCamera writing Camera.CFrame while the game was not aiming
 		mouseDriven = steerMouse(smoothPos)
 	end
 
-	if targetPos and not mouseDriven and CONFIG.VisualAim and gameOwnsCamera then
+	if targetPos and not mouseDriven and CONFIG.VisualAim and gameOwnsCamera and not visHold then
 		local vp = cam.ViewportSize
 		aimCamera(cam, smoothPos, Vector2.new(vp.X * 0.5, vp.Y * 0.5), dt)
 		cameraOwned = true
@@ -3328,14 +3346,14 @@ local function render(dt)
 		end
 	end
 	-- a new engagement restarts the reaction clock; the same target does not,
-	-- and a brief drop (target clipped by the ring edge mid-jump) within 0.45s
+	-- and a brief drop (target clipped by the ring edge mid-jump) within 0.2s
 	-- counts as the same engagement so the reaction hold does not re-arm on
-	-- every hop
+	-- every hop; longer peeks back onto the same body are a fresh engagement
 	local acqNow = os.clock()
 	if silentChar then
 		if silentChar ~= streamState.acquireChar then
 			local gap = acqNow - (streamState.lastSeen or -1e9)
-			local flicker = streamState.acquireChar == nil and streamState.lastChar == silentChar and gap <= 0.45
+			local flicker = streamState.acquireChar == nil and streamState.lastChar == silentChar and gap <= 0.2
 			streamState.acquireChar = silentChar
 			if not flicker then
 				silentAcquireAt = acqNow
@@ -7180,7 +7198,11 @@ do
 										okOrigin = (od <= 0.25 or pointInOwnVehicle(a1)) and fireHitMatches(a4, cand.hit)
 									end
 								else
-									okOrigin = od <= 0.25 or (od <= 1.5 and age <= 0.05)
+									-- on foot too: an ambient shot-like redirected ray that
+									-- landed in the ring between the shot Raycast and Fire has
+									-- the same camera origin, so only trust a candidate whose
+									-- hit matches the Fire's own arg[4] hit claim when present
+									okOrigin = (od <= 0.25 or (od <= 1.5 and age <= 0.05)) and fireHitMatches(a4, cand.hit)
 								end
 								if okOrigin then
 									local toHit = cand.hit - a1
@@ -7459,11 +7481,18 @@ do
 		local namecallInstalled = false
 		local indexInstalled = false
 		local indexWrapped = wrap(indexHook)
-
-		if type(oldNamecall) == "function" then
-			local wrapped = wrap(namecallHook)
+		-- __namecall carries the silent-aim shot logic, so it only lives while
+		-- SilentAim is on. Earlier versions installed it at load and left it
+		-- wrapped for the whole session even with SilentAim off - an always-on
+		-- metatable tamper a client-side scan could see at any moment.
+		local oldNamecallBase = oldNamecall
+		local namecallWrapped = type(oldNamecall) == "function" and wrap(namecallHook) or nil
+		local function installNamecall()
+			if namecallInstalled or not oldNamecallBase or not namecallWrapped then
+				return
+			end
 			if type(hookmetamethod) == "function" then
-				local ok, prev = pcall(hookmetamethod, game, "__namecall", wrapped)
+				local ok, prev = pcall(hookmetamethod, game, "__namecall", namecallWrapped)
 				if ok and type(prev) == "function" then
 					oldNamecall = prev
 					namecallInstalled = true
@@ -7472,18 +7501,39 @@ do
 			if not namecallInstalled and mt then
 				local ok = pcall(function()
 					setreadonly(mt, false)
-					mt.__namecall = wrapped
+					mt.__namecall = namecallWrapped
 					setreadonly(mt, true)
 				end)
 				if ok then
+					oldNamecall = oldNamecallBase
 					namecallInstalled = true
 				end
 			end
 			hookState.namecall = namecallInstalled
 		end
+		local function removeNamecall()
+			if not namecallInstalled then
+				return
+			end
+			if mt then
+				pcall(function()
+					setreadonly(mt, false)
+					mt.__namecall = oldNamecall
+					setreadonly(mt, true)
+				end)
+			end
+			namecallInstalled = false
+			oldNamecall = oldNamecallBase
+			hookState.namecall = false
+		end
 
 		-- property reads are the hot path, so the mouse hook only lives while silent aim is on
 		setMouseHook = function(on)
+			if on then
+				installNamecall()
+			else
+				removeNamecall()
+			end
 			if type(savedIndex) ~= "function" then
 				return
 			end
@@ -7528,13 +7578,6 @@ do
 			silentHum = nil
 			silentVehicle = nil
 			setMouseHook(false)
-			if namecallInstalled and mt then
-				pcall(function()
-					setreadonly(mt, false)
-					mt.__namecall = oldNamecall
-					setreadonly(mt, true)
-				end)
-			end
 		end
 		end
 		installHooks()
@@ -7759,4 +7802,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v104 loaded")
+print("[hsaim] v105 loaded")

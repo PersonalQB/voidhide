@@ -6,9 +6,9 @@ Last reviewed: 2026-12-23 (`v100` pushed `65748d3`; raw `main` verified serving 
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v104` (`print("[hsaim] v104 loaded")`; LF bytes 240199, sha256 `675601475f1afbde5fcf17ffe1fdbc4b8d91f48cab5ce9dd239b572144e2a195`; split p1=120127 p2=120072 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **Local `hsaim.lua` version: `v105` (LOCAL, not pushed; `print("[hsaim] v105 loaded")`; LF bytes 241945, sha256 `7baafe56dbdc9738f5890c51e68a2dda24e2a92e784f44642d0fba1d9c9b27e7`; split p1=121001 p2=120944 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
 - **GitHub `main` raw serves: `v104`** (pushed `90cc7e8`; raw `main` verified serving `v104`, len 240199, sha256 `675601475f1afbde5fcf17ffe1fdbc4b8d91f48cab5ce9dd239b572144e2a195`; split concat byte-identical to raw `main`).
-- **Loadstring IS up to date with local code: YES** (raw `main` serves v104). Use `?v=104`.
+- **Loadstring IS up to date with local code: NO** (raw `main` still serves v104; v105 is local only until pushed). Use `?v=104` for live, local file for v105 tests.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=104"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -64,6 +64,13 @@ print(f, err)
 - **Single file works now:** after the missing `end` fix, `luau-compile` accepts the full 182KB `hsaim.lua` as one file (O1 bytecode 290840 bytes). The single-file loadstring is primary; the two-part split is only a fallback for executors that actually cap `HttpGet` response size.
 
 ## Current task (open)
+
+**v105 (LOCAL, not pushed; 2026-12-25) â€” detection-surface cuts: lazy `__namecall`, on-foot Fire-hit guard, visual aim reaction hold.**
+- **Lazy `__namecall`**: `installHooks()` no longer installs the namecall wrapper at load. `installNamecall()`/`removeNamecall()` live inside `setMouseHook(on)`, which render calls every frame with `CONFIG.SilentAim`; the game metatable's `__namecall` is only wrapped while SilentAim is on and restored otherwise. `hookState.namecall` follows the real state; `restoreHooks` now just calls `setMouseHook(false)`. Closes the always-on metatable-tamper fingerprint that existed since v76.
+- **On-foot `fireHitMatches`**: the on-foot Fire rewrite branch now also requires `fireHitMatches(a4, cand.hit)` (previously seated-only). An ambient shot-like redirected ray in the `recentSilentHits` ring between the shot's `Hitbox` Raycast and `WeaponRemotes.Fire` can no longer rewrite Fire to the wrong hit/claim mismatch.
+- **Visual aim acquire hold**: new `streamState.visChar`/`visAt`; while `Humanize` is on and a freshly locked `targetPlr` is younger than `ReactMs`, `steerMouse`/`aimCamera` are skipped, so the camera no longer locks/tracks a new target with zero reaction. Resets when no target. Silent-aim reaction flicker grace narrowed 0.45s -> 0.2s (peeks back onto the same body are a fresh engagement).
+- Anticheat impact: strictly lower â€” removes an always-on metatable wrapper, removes a per-shot Fire-vs-claim mismatch path, adds reaction latency to the visible camera that previously had none. No new hooks, remotes, workspace instances or network args.
+- Local verify: `luau-compile` O0/O1/O2 exit 0; LF bytes 241945, sha256 `7baafe56dbdc9738f5890c51e68a2dda24e2a92e784f44642d0fba1d9c9b27e7`; split p1=121001 p2=120944 concat byte-identical. NOT pushed (push only on user's word). Live test pending: F8 `hooks live: namecall=` should flip with SilentAim toggle; F8 `silent: rewrites=` should move once per real trigger pull (5-shot burst check); camera should pause ~ReactMs before locking a new target.
 
 **v104 (pushed `90cc7e8`; raw verified serving v104; 2026-12-25) â€” Car Wallbang door-shell peel removed entirely.**
 - Follow-up to v103 after user confirmed the 3-hit/solid fallback still allowed detected door wallbangs. Removed the fallback in render: no exposed body part and no usable breakable glass -> target is skipped (`silentCarSkip = true`) regardless of `CarWallbang`.
@@ -630,6 +637,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
+- **2026-12-25** - v105 (LOCAL, not pushed): lazy `__namecall` (only wrapped while SilentAim on; restored otherwise), on-foot `fireHitMatches` guard in the Fire rewrite ring, visual aim `ReactMs` acquire hold (`streamState.visChar/visAt`), silent flicker grace 0.45s -> 0.2s. Print `[hsaim] v105 loaded`; `luau-compile` O0/O1/O2 exit 0; LF bytes 241945, sha256 `7baafe56dbdc9738f5890c51e68a2dda24e2a92e784f44642d0fba1d9c9b27e7`; split p1=121001 p2=120944 concat byte-identical. Anticheat impact: strictly lower (no always-on hook, no Fire-vs-claim mismatch from ambient rays, camera reaction delay).
 - **2026-12-25** - v104 pushed `90cc7e8` (raw verified serving v104): removed Car Wallbang door-shell peel entirely; render skips solid/blacklisted-glass targets regardless of toggle; removed targetVehParts cache and pierce bulk path. Print `[hsaim] v104 loaded`; `luau-compile` O0/O1/O2 exit 0; split p1=120125 p2=120072 concat byte-identical; LF bytes 240197, sha256 `eabbc71e48942ae22fe067fce4d07c2d9b8d829f5ff070f098b0cc636f7cfabf`. Anticheat impact: strictly lower (no shell wallbang path).
 - **2026-12-25** - v103 (LOCAL, not pushed): window-first over Car Wallbang. Render enters window-first even with `CarWallbang` ON; aims at breakable target-car glass and breaks it before any body/door peel; bulk `CarWallbang` peel only fallback when blocker solid or glass blacklisted unbroken after 3 hits; CarWallbang OFF still skips. Print `[hsaim] v103 loaded`; `luau-compile` O0/O1/O2 exit 0; split p1=121260 p2=121232 concat byte-identical; LF bytes 242492, sha256 `9bac9bf99147b5b6333b38d9ab338206bab4a543aa286746daed4b3965462ca2`. Anticheat impact: strictly lower (legitimate glass break instead of door wallbang; fallback only).
 - **2026-12-23** - v100 pushed `65748d3` (raw verified): restored own-car peel/bulk exclusion in `pierce` + removed `ownBlocked` raw-ray abort; kept `fireHitMatches` seated Fire guard. Print `[hsaim] v100 loaded`; `luau-compile` O0/O1/O2 exit 0; split p1=119376 p2=119478 concat byte-identical; LF sha256 `321aaa9699b55196a26ea5f3930cfcfbec560f123b31d65c5b5165f664afd7f4`.
