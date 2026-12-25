@@ -6,9 +6,9 @@ Last reviewed: 2026-12-23 (`v100` pushed `65748d3`; raw `main` verified serving 
 
 ## Version / loadstring status
 
-- **Local `hsaim.lua` version: `v106` (LOCAL, not pushed; `print("[hsaim] v106 loaded")`; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
-- **GitHub `main` raw serves: `v105`** (pushed `5e8b372`; raw `main` verified serving `v105`, len 241945, sha256 `7baafe56dbdc9738f5890c51e68a2dda24e2a92e784f44642d0fba1d9c9b27e7`; split concat byte-identical to raw `main`).
-- **Loadstring IS up to date with local code: NO** (raw `main` serves v105; v106 is local only). Use `?v=105` for live, local file for v106 tests.
+- **Local `hsaim.lua` version: `v106` (`print("[hsaim] v106 loaded")`; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical; `luau-compile` O0/O1/O2 exit 0).**
+- **GitHub `main` raw serves: `v106`** (pushed `ac90063`; raw `main` verified serving `v106`, len 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split concat byte-identical to raw `main`).
+- **Loadstring IS up to date with local code: YES** (raw `main` serves v106). Use `?v=106`.
 - Primary loadstring (single fetch; real Luau compiler accepts the whole file):
   `loadstring(game:HttpGet("https://raw.githubusercontent.com/PersonalQB/voidhide/main/hsaim.lua?v=104"))()`
 - Split fallback (two ~110KB parts, concatenated before `loadstring`; same bytes as `hsaim.lua`):
@@ -65,10 +65,10 @@ print(f, err)
 
 ## Current task (open)
 
-**v106 (LOCAL, not pushed; 2026-12-25) â€” `MaxDistance` menu slider added.**
+**v106 (pushed `ac90063`; raw verified serving v106; 2026-12-25) â€” `MaxDistance` menu slider added.**
 - `MaxDistance` was config-only (resolve line ~1575 read it, no UI row). Added `MaxDistance = { 50, 2000 }` to `CONFIG_RANGES` and a `Max Distance` slider (50â€“2000, step 25, label `N st`) right after `FOV` on the aim page. Config files and profiles that already carry `MaxDistance` now clamp cleanly through the same range path.
 - Anticheat impact: none â€” local UI + a value `resolve` already used; no hook, remote, instance or network change.
-- Local verify: `luau-compile` O0/O1/O2 exit 0; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical. NOT pushed. Live test: RSHIFT -> aim page shows `Max Distance`, drag to 350, F8 `config:` or `hsaim_config.txt` shows `MaxDistance=350`, reload keeps it.
+- Local verify: `luau-compile` O0/O1/O2 exit 0; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical. Pushed `ac90063`; raw `main` verified serving v106 (len 242083, sha256 match; split concat byte-identical to raw `main`). Live test: RSHIFT -> aim page shows `Max Distance`, drag to 350, F8 `config:` or `hsaim_config.txt` shows `MaxDistance=350`, reload keeps it.
 
 **v105 (pushed `5e8b372`; raw verified serving v105; 2026-12-25) â€” detection-surface cuts: lazy `__namecall`, on-foot Fire-hit guard, visual aim reaction hold.**
 - **Lazy `__namecall`**: `installHooks()` no longer installs the namecall wrapper at load. `installNamecall()`/`removeNamecall()` live inside `setMouseHook(on)`, which render calls every frame with `CONFIG.SilentAim`; the game metatable's `__namecall` is only wrapped while SilentAim is on and restored otherwise. `hookState.namecall` follows the real state; `restoreHooks` now just calls `setMouseHook(false)`. Closes the always-on metatable-tamper fingerprint that existed since v76.
@@ -642,7 +642,7 @@ Still impossible from client data: other players' bag contents, their ammo/dur f
 16. Probe custom vehicle hierarchies when `silent: vehicle=none` so the exclusion path can cover non-Seat cars.
 
 ### Done log (newest first)
-- **2026-12-25** - v106 (LOCAL, not pushed): `MaxDistance` aim-page slider (50â€“2000, step 25) + `CONFIG_RANGES.MaxDistance {50,2000}`. Print `[hsaim] v106 loaded`; `luau-compile` O0/O1/O2 exit 0; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical. Anticheat impact: none.
+- **2026-12-25** - v106 pushed `ac90063` (raw verified serving v106): `MaxDistance` aim-page slider (50â€“2000, step 25) + `CONFIG_RANGES.MaxDistance {50,2000}`. Print `[hsaim] v106 loaded`; `luau-compile` O0/O1/O2 exit 0; LF bytes 242083, sha256 `36aa2f4baf3a8785bbfcc0d5989dc686b1953b455a9c27a4c0a0716aae8b109b`; split p1=121048 p2=121035 concat byte-identical. Anticheat impact: none.
 - **2026-12-25** - v105 pushed `5e8b372` (raw verified serving v105): lazy `__namecall` (only wrapped while SilentAim on; restored otherwise), on-foot `fireHitMatches` guard in the Fire rewrite ring, visual aim `ReactMs` acquire hold (`streamState.visChar/visAt`), silent flicker grace 0.45s -> 0.2s. Print `[hsaim] v105 loaded`; `luau-compile` O0/O1/O2 exit 0; LF bytes 241945, sha256 `7baafe56dbdc9738f5890c51e68a2dda24e2a92e784f44642d0fba1d9c9b27e7`; split p1=121001 p2=120944 concat byte-identical. Anticheat impact: strictly lower (no always-on hook, no Fire-vs-claim mismatch from ambient rays, camera reaction delay).
 - **2026-12-25** - v104 pushed `90cc7e8` (raw verified serving v104): removed Car Wallbang door-shell peel entirely; render skips solid/blacklisted-glass targets regardless of toggle; removed targetVehParts cache and pierce bulk path. Print `[hsaim] v104 loaded`; `luau-compile` O0/O1/O2 exit 0; split p1=120125 p2=120072 concat byte-identical; LF bytes 240197, sha256 `eabbc71e48942ae22fe067fce4d07c2d9b8d829f5ff070f098b0cc636f7cfabf`. Anticheat impact: strictly lower (no shell wallbang path).
 - **2026-12-25** - v103 (LOCAL, not pushed): window-first over Car Wallbang. Render enters window-first even with `CarWallbang` ON; aims at breakable target-car glass and breaks it before any body/door peel; bulk `CarWallbang` peel only fallback when blocker solid or glass blacklisted unbroken after 3 hits; CarWallbang OFF still skips. Print `[hsaim] v103 loaded`; `luau-compile` O0/O1/O2 exit 0; split p1=121260 p2=121232 concat byte-identical; LF bytes 242492, sha256 `9bac9bf99147b5b6333b38d9ab338206bab4a543aa286746daed4b3965462ca2`. Anticheat impact: strictly lower (legitimate glass break instead of door wallbang; fallback only).
