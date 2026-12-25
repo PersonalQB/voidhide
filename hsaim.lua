@@ -106,6 +106,7 @@ local saveQueued = false
 
 local CONFIG_RANGES = {
 	FOV = { 20, 400 },
+	MaxDistance = { 50, 2000 },
 	Smoothness = { 1, 30 },
 	Prediction = { 0, 0.4 },
 	VehicleLead = { 0, 0.3 },
@@ -4745,6 +4746,9 @@ local function buildMenu()
 	addSlider("FOV", 20, 400, 5, "FOV", function(v)
 		return string.format("%d px", v)
 	end)
+	addSlider("Max Distance", 50, 2000, 25, "MaxDistance", function(v)
+		return string.format("%d st", v)
+	end)
 	addSlider("Smoothness", 1, 30, 1, "Smoothness", function(v)
 		return string.format("%d", v)
 	end)
@@ -7802,4 +7806,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v105 loaded")
+print("[hsaim] v106 loaded")

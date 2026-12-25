@@ -106,6 +106,7 @@ local saveQueued = false
 
 local CONFIG_RANGES = {
 	FOV = { 20, 400 },
+	MaxDistance = { 50, 2000 },
 	Smoothness = { 1, 30 },
 	Prediction = { 0, 0.4 },
 	VehicleLead = { 0, 0.3 },
@@ -3995,3 +3996,4 @@ local function buildMenu()
 		end)
 		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
 			local okName, err = PROFILES.applySelected()
+			if okName then
