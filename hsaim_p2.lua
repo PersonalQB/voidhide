@@ -1,13 +1,3 @@
-				applyProfileThenUi(true, okName)
-				profileMsg("loaded profile: " .. okName)
-			else
-				profileMsg("not loaded: " .. tostring(err), DIM)
-				configRefresh()
-			end
-		end)
-		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
-			local okName, err = PROFILES.override()
-			if okName then
 				profileMsg("overwrote profile: " .. okName .. " with current settings")
 			else
 				profileMsg("not overwritten: " .. tostring(err), DIM)
@@ -727,6 +717,7 @@
 	addToggle("Car Wallbang", "CarWallbang")
 	addToggle("Range Clamp (stealth)", "SilentRangeClamp")
 	addToggle("Humanize (reaction+spread)", "Humanize")
+	addToggle("Session Guard (stats)", "SessionGuard")
 	addToggle("Aim Stream Align", "AimStreamAlign")
 	addToggle("Visual Aim", "VisualAim")
 	addToggle("Mouse Aim", "MouseAim")
@@ -795,6 +786,12 @@
 	end)
 	addSlider("Reaction (ms)", 0, 400, 10, "ReactMs", function(v)
 		return string.format("%d ms", v)
+	end)
+	addSlider("Guard Accuracy", 30, 95, 5, "GuardAccuracy", function(v)
+		return string.format("%d%%", v)
+	end)
+	addSlider("Guard Head Ratio", 0, 60, 5, "GuardHeadShare", function(v)
+		return string.format("%d%%", v)
 	end)
 
 	-- mobile keyboards have no END key and no console, so the two lifecycle
@@ -1893,6 +1890,7 @@ local function collectDump()
 	add("debugshots: pending=", tostring(pendingShot ~= nil), " committed=", tostring(shotDebugCommitted), " lines=", tostring(#shotDebug), " remote=", tostring(lastFireRemoteName), " shotremote=", tostring(lastShotRemoteName), " fireAgo=", string.format("%.2f", os.clock() - lastFireAt), " match=", tostring(shotMatchInfo), " rec=", tostring(shotRecordInfo), " cand=", tostring(#shotCandidates))
 	add("config: silent=", tostring(CONFIG.SilentAim), " visual=", tostring(CONFIG.VisualAim), " mouseAim=", tostring(CONFIG.MouseAim), " fovMode=", tostring(CONFIG.FOVMode), " target=", tostring(CONFIG.TargetMode), " part=", tostring(CONFIG.AimPart), " head%=", tostring(CONFIG.HeadChance), " fov=", tostring(CONFIG.FOV))
 	add("stealth: rangeClamp=", tostring(CONFIG.SilentRangeClamp), " maxAngle=", tostring(CONFIG.SilentMaxAngle), " accuracy=", tostring(CONFIG.SilentAccuracy), " jitter=", tostring(CONFIG.SilentJitter), " humanize=", tostring(CONFIG.Humanize), " reactMs=", tostring(CONFIG.ReactMs), " cone=", tostring(CONFIG.SilentCone), " headRatio=", tostring(CONFIG.HeadRatio), " reactHeld=", tostring(silentReact), " airGate=", tostring(CONFIG.AirGate))
+	add("guard: on=", tostring(CONFIG.SessionGuard), " targetAcc=", tostring(CONFIG.GuardAccuracy), " targetHead=", tostring(CONFIG.GuardHeadShare), " shots=", tostring(streamState.guardShots), " hits=", tostring(streamState.guardHits), " misses=", tostring(streamState.guardMisses), " streak=", tostring(streamState.guardStreak), " headPicks=", tostring(headShots), " bodyPicks=", tostring(bodyShots), " reactNeed=", string.format("%.0fms", ((streamState.reactNeed or 0) * 1000)))
 	add("jump: air=", tostring(streamState.air), " myAir=", tostring(streamState.myAir), " targetAir=", tostring(streamState.targetAir), " airGate=", tostring(CONFIG.AirGate), " airLeadClamp=", tostring(CONFIG.AirLeadClamp), " curveDeg=", string.format("%.1f", streamState.curveDeg or 0))
 	add("seat: seated=", tostring(hookSeated), " seat=", tostring(hookSeatPart and hookSeatPart.Name or "none"), " ownVeh=", tostring(hookOwnVehicle and hookOwnVehicle.Name or "none"), " vehBox=", tostring(hookState.vehBox ~= nil))
 	add("seatdiag: rays=", tostring(seatedDiag.rays), " shots=", tostring(seatedDiag.shots), " redirects=", tostring(seatedDiag.redirects), " hits=", tostring(seatedDiag.hits), " fires=", tostring(seatedDiag.fires), " rewrites=", tostring(seatedDiag.rewrites), " camGate=", tostring(seatedDiag.camGate), " probes=", tostring(seatedDiag.probes), " ownBlocked=", tostring(seatedDiag.ownBlocked), " reason=", tostring(seatedDiag.reason), " detail=", tostring(seatedDiag.detail), " ray=", tostring(seatedDiag.ray))
@@ -2413,7 +2411,9 @@ do
 				-- A human needs a beat to acquire a target. Zero-reaction snaps are
 				-- the most reliably detected aim statistic there is, so a target
 				-- that just entered the ring cannot be redirected until ReactMs.
-				local react = (CONFIG.ReactMs or 0) / 1000
+				-- SessionGuard adds a per-engagement random hold so the delay is
+				-- never the same number twice.
+				local react = (CONFIG.SessionGuard and streamState.reactNeed) or ((CONFIG.ReactMs or 0) / 1000)
 				if react > 0 and (os.clock() - silentAcquireAt) < react then
 					silentReact = silentReact + 1
 					if hookSeated then
@@ -2444,6 +2444,36 @@ do
 					local missDeg = 3.5 + math.random() * 3.5
 					target = jitterTarget(origin, target, math.tan(math.rad(missDeg)) * dist, 0.7)
 					streamState.humanMisses = streamState.humanMisses + 1
+				end
+				-- Session statistical governor: per-fight humanization still adds up
+				-- to a ~100% hit rate over an hour. Keep the session hit share near
+				-- GuardAccuracy with a deficit controller and force a miss after a
+				-- run of consecutive hit decisions. Glass shots are exempt: they
+				-- have to land to break the window. Counted at decision time, so
+				-- an unlucky real miss only lowers observed accuracy (safe side).
+				if CONFIG.SessionGuard and hookState.windowPart ~= silentPart then
+					local targetAcc = math.clamp(CONFIG.GuardAccuracy or 68, 0, 100) / 100
+					local shots = streamState.guardShots
+					local hits = streamState.guardHits
+					local cur = shots > 0 and (hits / shots) or targetAcc
+					local pMiss = 1 - targetAcc + (cur - targetAcc) * 2
+					if pMiss < 0 then
+						pMiss = 0
+					elseif pMiss > 0.95 then
+						pMiss = 0.95
+					end
+					if streamState.guardStreak >= (4 + math.random() * 2 + math.random() * 1) or math.random() < pMiss then
+						streamState.guardShots = shots + 1
+						streamState.guardMisses = streamState.guardMisses + 1
+						streamState.guardStreak = 0
+						local missDeg = 3.5 + math.random() * 3.5
+						local off = math.max(math.tan(math.rad(missDeg)) * dist, 2.4)
+						target = jitterTarget(origin, target, off, 0.7)
+					else
+						streamState.guardShots = shots + 1
+						streamState.guardHits = hits + 1
+						streamState.guardStreak = streamState.guardStreak + 1
+					end
 				end
 				return target, camGateUsed
 			end
@@ -3807,4 +3837,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v106 loaded")
+print("[hsaim] v107 loaded")

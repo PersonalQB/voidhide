@@ -51,6 +51,9 @@ local CONFIG = {
 	Humanize = true, -- reaction delay + spread-cone misses + head-ratio control
 	ReactMs = 180, -- ms a freshly engaged target must exist before a redirect is allowed
 	HeadRatio = 55, -- rolling headshot share target (capped by HeadChance) for Aim Part = Random
+	SessionGuard = true, -- session-long statistical governor (hit share, head share, reaction jitter)
+	GuardAccuracy = 68, -- % long-run hit share of redirected shots while SessionGuard + Humanize are on
+	GuardHeadShare = 22, -- % long-run headshot share of engagements while SessionGuard + Humanize are on
 	AimStreamAlign = false, -- rewrite Aim/Track/AimSync to the target once proven direction-like
 	StreamTurnRate = 900, -- deg/s: cap on how fast the aligned aim stream may rotate
 	StealthV80 = false, -- migration marker, flipped on first v80 load
@@ -120,6 +123,8 @@ local CONFIG_RANGES = {
 	SilentCone = { 0, 3 },
 	ReactMs = { 0, 400 },
 	HeadRatio = { 0, 100 },
+	GuardAccuracy = { 30, 95 },
+	GuardHeadShare = { 0, 60 },
 	StreamTurnRate = { 100, 2000 },
 	AirGate = { 0, 45 },
 	SeatGate = { 0, 180 },
@@ -1162,6 +1167,12 @@ local function rollPart(char, plr, mode)
 			-- up to a 50-55% rolling ratio just because Head Ratio is higher.
 			local base = pct
 			local target = math.clamp(math.min(CONFIG.HeadRatio or 55, base), 0, 100)
+			if CONFIG.SessionGuard then
+				-- session aggregate, not just this ring: a high per-fight head
+				-- rate adds up over an hour of play and becomes the account's
+				-- headshot share stat
+				target = math.clamp(math.min(target, CONFIG.GuardHeadShare or 22), 0, 100)
+			end
 			local seen = headShots + bodyShots
 			local cur = seen > 0 and (headShots / seen * 100) or target
 			pct = math.clamp(base + (target - cur), 0, 100)
@@ -1666,6 +1677,11 @@ local streamState = {
 	air = false, -- either side airborne: airborne gate + jump-safe lead apply
 	curveDeg = 0, -- last measured angle between the game's shot dir and the redirect
 	humanMisses = 0, -- deliberate spread misses added by SilentAccuracy while Humanize is on
+	reactNeed = nil, -- per-engagement reaction hold (base ReactMs + random jitter when SessionGuard)
+	guardShots = 0, -- redirected body shots decided by the session statistical governor
+	guardHits = 0, -- of those, decided hits
+	guardMisses = 0, -- of those, decided misses
+	guardStreak = 0, -- consecutive hit decisions (forces a miss before it gets long)
 }
 local silentCarSkip = false
 local hookSeatPart = nil -- the Seat/base part the local player sits on (hook-safe cached)
@@ -3196,9 +3212,14 @@ local function render(dt)
 		if targetPlr ~= streamState.visChar then
 			streamState.visChar = targetPlr
 			streamState.visAt = nowV
+			streamState.reactNeedJitter = CONFIG.SessionGuard and (math.random() * 0.16) or 0
 		end
-		if CONFIG.Humanize and (CONFIG.ReactMs or 0) > 0
-			and (nowV - (streamState.visAt or -1e9)) < (CONFIG.ReactMs or 0) / 1000 then
+		local reactHold = (CONFIG.ReactMs or 0) / 1000
+		if CONFIG.SessionGuard then
+			reactHold = reactHold + (streamState.reactNeedJitter or 0)
+		end
+		if CONFIG.Humanize and reactHold > 0
+			and (nowV - (streamState.visAt or -1e9)) < reactHold then
 			visHold = true
 		end
 	else
@@ -3358,6 +3379,11 @@ local function render(dt)
 			streamState.acquireChar = silentChar
 			if not flicker then
 				silentAcquireAt = acqNow
+				-- a fixed reaction time is its own signature (every engagement
+				-- answered at exactly ReactMs); sample a fresh hold per target
+				streamState.reactNeed = (CONFIG.ReactMs or 0) / 1000
+					+ (CONFIG.SessionGuard and (math.random() * 0.16) or 0)
+				streamState.reactNeedJitter = streamState.reactNeed - (CONFIG.ReactMs or 0) / 1000
 			end
 		end
 		streamState.lastChar = silentChar
@@ -3996,4 +4022,14 @@ local function buildMenu()
 		end)
 		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
 			local okName, err = PROFILES.applySelected()
+			if okName then
+				applyProfileThenUi(true, okName)
+				profileMsg("loaded profile: " .. okName)
+			else
+				profileMsg("not loaded: " .. tostring(err), DIM)
+				configRefresh()
+			end
+		end)
+		profileButton("override selected with current settings", 11, Color3.fromRGB(96, 74, 36), function()
+			local okName, err = PROFILES.override()
 			if okName then
