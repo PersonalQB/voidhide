@@ -1,3 +1,7 @@
+			end
+			configRefresh()
+		end)
+		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
 			local okName, err = PROFILES.applySelected()
 			if okName then
 				applyProfileThenUi(true, okName)
@@ -2901,18 +2905,6 @@ do
 					silentPierced = silentPierced + added
 				end
 			end
-			-- Car Wallbang bulk path: exclude every non-character part of the
-			-- target car in one cast. Layer-by-layer only opens SilentPierceDepth
-			-- parts, so multi-part shells ran out and handed the game a car hit
-			-- instead of the player (silent aim looked like it refused to shoot).
-			local bulkParts = nil
-			if CONFIG.CarWallbang and vehicle and hookState.targetVeh == vehicle then
-				local tp = hookState.targetVehParts
-				if type(tp) == "table" and #tp > 0 then
-					bulkParts = tp
-				end
-			end
-			local bulkActive, bulkAnchor = false, nil
 			local maxSteps = depth + ownDepth
 			local steps = 0
 			while steps < maxSteps do
@@ -2973,39 +2965,21 @@ do
 					end
 				end
 				if not blocker then
-					-- after the shell was bulk-excluded, a miss that reaches a
-					-- wall behind the target is handed back as the shell hit so
-					-- the game never gets a nil or a distant result
-					if bulkActive and bulkAnchor then
-						return bulkAnchor
-					end
 					return res -- real obstruction, not part of the target's car
 				end
-				if not ownPart and bulkParts and not bulkActive and vehicle
-					and safeCall(inst, "IsDescendantOf", vehicle) then
-					for _, p in ipairs(bulkParts) do
-						layers[#layers + 1] = p
+				if ownPart then
+					if ownUsed >= ownDepth then
+						return res
 					end
-					bulkActive = true
-					bulkAnchor = res
-					targetUsed = depth
-					silentPierced = silentPierced + #bulkParts
-					maxSteps = maxSteps + 1
+					ownUsed = ownUsed + 1
 				else
-					if ownPart then
-						if ownUsed >= ownDepth then
-							return res
-						end
-						ownUsed = ownUsed + 1
-					else
-						if targetUsed >= depth then
-							return res
-						end
-						targetUsed = targetUsed + 1
+					if targetUsed >= depth then
+						return res
 					end
-					layers[#layers + 1] = blocker
-					silentPierced = silentPierced + 1
+					targetUsed = targetUsed + 1
 				end
+				layers[#layers + 1] = blocker
+				silentPierced = silentPierced + 1
 			end
 			return last
 		end
@@ -3811,4 +3785,4 @@ pcall(function()
 	end)
 end)
 
-print("[hsaim] v102 loaded")
+print("[hsaim] v104 loaded")

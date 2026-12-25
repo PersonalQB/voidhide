@@ -42,7 +42,7 @@ local CONFIG = {
 	SilentRayGate = true, -- only redirect rays that look like shots (not movement/ground checks)
 	SilentRayMaxOrigin = 12, -- studs: shot rays start at the camera, not across the map
 	SilentPierceDepth = 3, -- vehicle/window layers a redirected shot may open before giving up
-	CarWallbang = false, -- pierce the target's car shell when no body part is exposed; flags server hit checks
+	CarWallbang = false, -- legacy toggle; shells are never pierced now: glass is broken first, solid shells skip
 	SilentRangeClamp = true, -- never stretch a shot past the game's own ray length (weapon range)
 	SilentMaxAngle = 45, -- degrees: only redirect when the real aim is this close to the target (0 = off)
 	SilentAccuracy = 100, -- % of redirected shots that stay on target; with Humanize the rest are real spread misses, without it they are raw skips
@@ -3237,32 +3237,6 @@ local function render(dt)
 			silentVehicle = vehicleOf(char, hum)
 		end
 	end
-	-- Cache the target car's non-character parts for the hook's bulk pierce
-	-- (Car Wallbang). Layer-by-layer only opens SilentPierceDepth parts, so
-	-- multi-part shells ran out and handed the game a car hit instead of the
-	-- player. Built outside the hook, only when the target/car changes.
-	if CONFIG.CarWallbang and silentVehicle and silentChar then
-		if hookState.targetVeh ~= silentVehicle or hookState.targetVehChar ~= silentChar then
-			local parts = {}
-			local okD, desc = pcall(function()
-				return silentVehicle:GetDescendants()
-			end)
-			if okD and desc then
-				for _, d in ipairs(desc) do
-					if d:IsA("BasePart") and not d:IsDescendantOf(silentChar) then
-						parts[#parts + 1] = d
-					end
-				end
-			end
-			hookState.targetVeh = silentVehicle
-			hookState.targetVehChar = silentChar
-			hookState.targetVehParts = parts
-		end
-	else
-		hookState.targetVeh = nil
-		hookState.targetVehChar = nil
-		hookState.targetVehParts = nil
-	end
 	silentCarSkip = false
 	-- window-first state: recomputed from the live camera ray each frame.
 	-- windowHits counts real Fire rewrites into the glass (not ambient rays).
@@ -3290,10 +3264,11 @@ local function render(dt)
 			end
 			hookState.windowHits = 0
 			hookState.windowBlock = "exposed"
-		elseif not CONFIG.CarWallbang then
-			-- no exposed body part: if the first blocker is the target car's
-			-- breakable window, redirect at the window to break it first. A
-			-- solid blocker still skips the target (never wallbang the shell).
+		else
+			-- no exposed body part: aim at the target car's breakable window
+			-- and break it first. A door wallbang is the loudest shot this
+			-- script can take, so Car Wallbang no longer peels the shell:
+			-- an unbreakable or non-glass blocker skips the target instead.
 			local glass = vehBlock ~= nil and vehBlock.Parent ~= nil and vehBlockPos ~= nil
 				and hookState.isGlassPart(vehBlock) and not hookState.glassBlocked[vehBlock]
 			local hits = (prevWin == vehBlock) and prevWinHits or 0
@@ -3330,7 +3305,7 @@ local function render(dt)
 				end
 				silentPos = gp
 			else
-				if vehBlock then
+				if vehBlock and hookState.windowBlock == "none" then
 					hookState.windowBlock = tostring(vehBlock.Name) .. ":" .. tostring(vehBlock.Material) .. ":solid"
 				end
 				hookState.windowHits = 0
@@ -3341,8 +3316,6 @@ local function render(dt)
 				silentVehicle = nil
 				silentCarSkip = true
 			end
-		else
-			hookState.windowHits = 0
 		end
 	else
 		hookState.windowHits = 0
@@ -3999,7 +3972,3 @@ local function buildMenu()
 				profileMsg("saved current settings into: " .. created)
 			else
 				profileMsg("not saved: " .. tostring(err), DIM)
-			end
-			configRefresh()
-		end)
-		profileButton("apply selected to current settings", 10, Color3.fromRGB(44, 62, 96), function()
